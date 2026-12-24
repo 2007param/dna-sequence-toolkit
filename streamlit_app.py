@@ -6,6 +6,9 @@ Local accounts/forms use SQLite; no external email or analytics services are con
 """
 import base64
 import hashlib
+import html
+from urllib.parse import urlsplit, urlunsplit, urlencode
+import ipaddress
 import hmac
 import os
 import re
@@ -29,7 +32,7 @@ def show_image(filename, caption):
     # Every original illustration travels with this file. The encoded data is
     # split into short, complete string literals to avoid long-line truncation.
     data = base64.b64decode(EMBEDDED_IMAGES[filename], validate=True)
-    st.image(data, caption=caption, width="stretch")
+    st.image(data, caption=t(caption), width="stretch")
 
 def display_image():
     show_image('display_image.jpg', caption='Title Page')
@@ -111,17 +114,35 @@ def display_image19():
     show_image('display_image19.jpg', caption='Illustrative bioinformatics research workflow')
 
 
-# Define available languages
-languages = {
-    "English": "Welcome to the Multilingual Streamlit App!",
-    "Spanish": "¡Bienvenido a la aplicación multilingüe de Streamlit!",
-    "French": "Bienvenue sur l'application multilingue Streamlit!",
-    "German": "Willkommen bei der mehrsprachigen Streamlit-App!",
-    "Gujarati": "મલ્ટીલિંગ્યુઅલ સ્ટ્રીમલિટ એપમાં આપનું સ્વાગત છે!",
-    "Hindi": "मल्टीलिंगुअल स्ट्रीमलिट ऐप में आपका स्वागत है!",
-    "Chinese": "欢迎使用多语言 Streamlit 应用！",
-    "Japanese": "多言語 Streamlit アプリへようこそ！"
-}
+LANGUAGE_NAMES = {"English":"English", "Spanish":"Español", "French":"Français",
+                  "German":"Deutsch", "Gujarati":"ગુજરાતી", "Hindi":"हिन्दी",
+                  "Chinese":"中文", "Japanese":"日本語"}
+def current_language():
+    return st.session_state.get("selected_language", "English")
+
+def translate_text(text, language):
+    if not isinstance(text, str) or language == "English":
+        return text
+    translations = TRANSLATIONS.get(text)
+    if translations is None:
+        return text
+    return translations[list(LANGUAGE_NAMES).index(language) - 1]
+
+def t(text):
+    return translate_text(text, current_language())
+
+def label_formatter():
+    language = current_language()
+    return lambda value: translate_text(value, language)
+
+def t_error(message):
+    if message.startswith("Sequence is too long"):
+        return t("Sequence exceeds the allowed length.")
+    if message.startswith("Enter only "):
+        return t("Invalid sequence. Use only the allowed bases; no FASTA headers.")
+    return t(message)
+
+# Translation table is embedded below.
 
 def connect_db():
     """A local, persistent demo database. Never import the old pickle file."""
@@ -193,48 +214,48 @@ def authenticate(username, password):
     return dict(row) if row and verify_password(password, row["password_hash"]) else None
 
 def authentication_sidebar():
-    st.sidebar.header("Account (optional)")
-    st.sidebar.caption("Local demo accounts. Do not reuse a real account password.")
+    st.sidebar.header(t("Account (optional)"))
+    st.sidebar.caption(t("Local demo accounts. Do not reuse a real account password."))
     if st.session_state.get("user"):
-        st.sidebar.success("Signed in as " + st.session_state["user"])
-        if st.sidebar.button("Log out"):
+        st.sidebar.success(t("Signed in as") + " " + st.session_state["user"])
+        if st.sidebar.button(t("Log out")):
             st.session_state.pop("user", None)
             st.rerun()
         return
     with st.sidebar.form("login_form", clear_on_submit=True):
-        username = st.text_input("Username")
-        password = st.text_input("Password", type="password")
-        if st.form_submit_button("Login"):
+        username = st.text_input(t("Username"))
+        password = st.text_input(t("Password"), type="password")
+        if st.form_submit_button(t("Login")):
             try:
                 user = authenticate(username, password)
                 if user:
                     st.session_state["user"] = user["username"]
                     st.rerun()
                 else:
-                    st.error("Invalid username or password.")
+                    st.error(t("Invalid username or password."))
             except (OSError, sqlite3.Error):
-                st.error("Local account database is unavailable.")
-    st.sidebar.button("Create an account", on_click=go_to, args=("Signup Page",))
+                st.error(t("Local account database is unavailable."))
+    st.sidebar.button(t("Create an account"), on_click=go_to, args=("Signup Page",))
 
 def signup_page():
-    st.title("Sign Up")
-    st.caption("Creates a local demo account; no email verification is sent.")
+    st.title(t("Sign Up"))
+    st.caption(t("Creates a local demo account; no email verification is sent."))
     with st.form("signup_form", clear_on_submit=True):
-        username = st.text_input("Choose a Username")
-        name = st.text_input("Full Name")
-        email = st.text_input("Email Address")
-        password = st.text_input("Password", type="password")
-        confirm = st.text_input("Confirm Password", type="password")
-        bio = st.text_area("Short Bio (optional)")
-        if st.form_submit_button("Sign Up"):
+        username = st.text_input(t("Choose a Username"))
+        name = st.text_input(t("Full Name"))
+        email = st.text_input(t("Email Address"))
+        password = st.text_input(t("Password"), type="password")
+        confirm = st.text_input(t("Confirm Password"), type="password")
+        bio = st.text_area(t("Short Bio (optional)"))
+        if st.form_submit_button(t("Sign Up")):
             if password != confirm:
-                st.error("Passwords do not match.")
+                st.error(t("Passwords do not match."))
             else:
                 error = register_user(username, password, name, email, bio)
                 if error:
-                    st.error(error)
+                    st.error(t(error))
                 else:
-                    st.success("Account created! Sign in using the sidebar.")
+                    st.success(t("Account created! Sign in using the sidebar."))
 
 def save_submission(kind, name="", email="", message=""):
     try:
@@ -243,76 +264,119 @@ def save_submission(kind, name="", email="", message=""):
                          (kind, name.strip(), email.strip().lower(), message.strip()))
         return True
     except (OSError, sqlite3.Error):
-        st.error("Unable to save the submission. Check the database permissions.")
+        st.error(t("Unable to save the submission. Check the database permissions."))
         return False
 
 def contact_page():
-    st.title("Contact Us")
-    st.caption("Messages are saved in the local app database. No email is sent.")
+    st.title(t("Contact Us"))
+    st.caption(t("Messages are saved in the local app database. No email is sent."))
     with st.form("contact_form", clear_on_submit=True):
-        name = st.text_input("Your Name")
-        email = st.text_input("Your Email")
-        message = st.text_area("Your Message")
-        if st.form_submit_button("Submit"):
+        name = st.text_input(t("Your Name"))
+        email = st.text_input(t("Your Email"))
+        message = st.text_area(t("Your Message"))
+        if st.form_submit_button(t("Submit")):
             if not name.strip() or not message.strip() or not is_valid_email(email):
-                st.error("Provide a name, valid email, and message.")
+                st.error(t("Provide a name, valid email, and message."))
             elif save_submission("contact", name, email, message):
-                st.success("Message saved locally.")
+                st.success(t("Message saved locally."))
 
 def feedback_page():
-    st.title("Feedback")
-    st.caption("Feedback is stored locally; do not include sensitive information.")
+    st.title(t("Feedback"))
+    st.caption(t("Feedback is stored locally; do not include sensitive information."))
     with st.form("feedback_form", clear_on_submit=True):
-        feedback = st.text_area("Share your thoughts")
-        if st.form_submit_button("Submit Feedback"):
+        feedback = st.text_area(t("Share your thoughts"))
+        if st.form_submit_button(t("Submit Feedback")):
             if not feedback.strip():
-                st.error("Enter feedback before submitting.")
+                st.error(t("Enter feedback before submitting."))
             elif save_submission("feedback", message=feedback):
-                st.success("Thank you! Feedback saved locally.")
+                st.success(t("Thank you! Feedback saved locally."))
 
 def newsletter_page():
-    st.title("Newsletter Signup")
-    st.caption("Stores an opt-in locally. No newsletter delivery service is connected.")
+    st.title(t("Newsletter Signup"))
+    st.caption(t("Stores an opt-in locally. No newsletter delivery service is connected."))
     with st.form("newsletter_form", clear_on_submit=True):
-        email = st.text_input("Enter your email")
-        if st.form_submit_button("Subscribe"):
+        email = st.text_input(t("Enter your email"))
+        if st.form_submit_button(t("Subscribe")):
             if not is_valid_email(email):
-                st.error("Please enter a valid email address.")
+                st.error(t("Please enter a valid email address."))
             else:
                 try:
                     with closing(connect_db()) as conn, conn:
                         conn.execute("INSERT OR IGNORE INTO newsletter(email) VALUES (?)",
                                      (email.strip().lower(),))
-                    st.success("Newsletter preference saved locally.")
+                    st.success(t("Newsletter preference saved locally."))
                 except (OSError, sqlite3.Error):
-                    st.error("Unable to save subscription.")
+                    st.error(t("Unable to save subscription."))
 
 def unsubscribe_page():
-    st.title("Unsubscribe")
-    st.caption("Removes the address from the local demo subscription list.")
+    st.title(t("Unsubscribe"))
+    st.caption(t("Removes the address from the local demo subscription list."))
     with st.form("unsubscribe_form", clear_on_submit=True):
-        email = st.text_input("Enter your email")
-        if st.form_submit_button("Unsubscribe"):
+        email = st.text_input(t("Enter your email"))
+        if st.form_submit_button(t("Unsubscribe")):
             if not is_valid_email(email):
-                st.error("Please enter a valid email address.")
+                st.error(t("Please enter a valid email address."))
             else:
                 try:
                     with closing(connect_db()) as conn, conn:
                         deleted = conn.execute("DELETE FROM newsletter WHERE email = ?",
                                                (email.strip().lower(),)).rowcount
-                    st.success("Subscription removed." if deleted else "No subscription found for that email.")
+                    st.success(t("Subscription removed.") if deleted else t("No subscription found for that email."))
                 except (OSError, sqlite3.Error):
-                    st.error("Unable to update subscription.")
+                    st.error(t("Unable to update subscription."))
+
+TOOL_EXAMPLES = {
+    "Nucleotide Count": {"nucleotide_input": "ACGTACGT"},
+    "K-mer Analysis": {"kmer_input": "ATATA", "kmer_k": 2},
+    "Gene Finding": {"gene_input": "CATGAAATAA"},
+    "Hamming Distance": {"hamming_seq1": "ATGC", "hamming_seq2": "ACGT"},
+    "Reverse Complement": {"reverse_input": "ATGC"},
+    "GC Content": {"gc_input": "ACGTACGT"},
+    "Transcription": {"transcription_input": "ATGAAATGA"},
+    "Translation": {"translation_input": "ATGAAATAG"},
+    "Sequence Alignment": {"similarity_seq1": "ACGT", "similarity_seq2": "ACGA"},
+    "Global Alignment": {"global_seq1": "ACGT", "global_seq2": "ACG"},
+    "Local Alignment": {"local_seq1": "TTACGTT", "local_seq2": "GGACGAA"},
+}
+TOOL_HELP = {
+    "Nucleotide Count": "Count the four DNA bases.",
+    "K-mer Analysis": "Count overlapping windows of k bases.",
+    "Gene Finding": "Locate candidate open reading frames, not confirmed genes.",
+    "Hamming Distance": "Count mismatched positions in equal-length sequences.",
+    "Reverse Complement": "Reverse DNA and swap complementary bases.",
+    "GC Content": "Find the percentage of G and C bases.",
+    "Transcription": "Convert coding or template DNA to RNA.",
+    "Translation": "Convert codons into amino acid symbols.",
+    "Sequence Alignment": "Estimate symmetric text-block similarity.",
+    "Global Alignment": "Compare two entire sequences.",
+    "Local Alignment": "Find the highest-scoring matching region.",
+}
+def launch_demo(page):
+    # Apply example values at the start of the destination render.
+    st.session_state["pending_example"] = page
+    go_to(page)
 
 def try_free_page():
-    st.title("Try for Free")
-    st.write("All educational tools are free to use without an account.")
-    st.button("Try Nucleotide Count", on_click=go_to, args=("Nucleotide Count",))
+    st.title(t("Try for Free"))
+    st.write(t("All educational tools are free to use without an account."))
+    st.write(t("Choose an analysis and load a working sample. You can edit the sample on the tool page."))
+    selected = st.selectbox(t("Choose a tool"), list(TOOL_EXAMPLES), format_func=label_formatter(), key="demo_tool")
+    st.info(t(TOOL_HELP[selected]))
+    st.code("\n".join(str(v) for v in TOOL_EXAMPLES[selected].values()), language=None)
+    st.button(t("Run sample"), type="primary", on_click=launch_demo, args=(selected,))
+    st.button(t("Try Nucleotide Count"), on_click=launch_demo, args=("Nucleotide Count",))
+    st.button(t("Explore the interactive examples"), on_click=go_to, args=("Interactive Page",))
 
 def learn_more_page():
-    st.title("Learn More")
-    st.write("Explore nucleotide composition, DNA and RNA, open reading frames, sequence similarity, and alignment.")
-    st.button("Explore the interactive examples", on_click=go_to, args=("Interactive Page",))
+    st.title(t("Learn More"))
+    st.write(t("Explore the tools below. Open an analysis with a sample input or read the quick-reference guide."))
+    for page, description in TOOL_HELP.items():
+        c1, c2 = st.columns([3, 1])
+        c1.markdown("**" + t(page) + "**")
+        c1.write(t(description))
+        c2.button(t("Try example"), key="learn_" + page, on_click=launch_demo, args=(page,))
+    st.download_button(t("Download guide"), localized_guide(), "bioinformatics_guide.txt", "text/plain")
+    st.button(t("Explore the interactive examples"), on_click=go_to, args=("Interactive Page",))
     display_image19()
 
 RESOURCE_GUIDE = """Bioinformatics Tool — quick reference
@@ -329,141 +393,195 @@ Alignment: Global compares full strings; local compares the best matching region
 Use only public or synthetic sequences. This is an educational demo.
 """
 
+def localized_guide():
+    if current_language() == "English":
+        return RESOURCE_GUIDE
+    return t("Bioinformatics Tool — quick reference") + "\n\n" + "\n".join(
+        t(name) + ": " + t(description) for name, description in TOOL_HELP.items()
+    ) + "\n" + t("Use only public or synthetic sequences. This is an educational demo.")
+
 def lead_magnet():
-    st.title("Free Resource")
-    st.write("Download the bioinformatics quick-reference guide.")
-    st.download_button("Download guide", RESOURCE_GUIDE, "bioinformatics_guide.txt", "text/plain")
+    st.title(t("Free Resource"))
+    st.write(t("Download the bioinformatics quick-reference guide."))
+    st.download_button(t("Download guide"), localized_guide(), "bioinformatics_guide.txt", "text/plain")
 
 def downloadable_content():
-    st.title("Downloadable Content")
-    st.download_button("Download bioinformatics guide", RESOURCE_GUIDE, "bioinformatics_guide.txt", "text/plain")
+    st.title(t("Downloadable Content"))
+    st.download_button(t("Download bioinformatics guide"), localized_guide(), "bioinformatics_guide.txt", "text/plain")
 
 def chatbot():
-    st.title("Bioinformatics Chatbot")
-    st.caption("Rule-based educational helper, not a generative AI model.")
+    st.title(t("Bioinformatics Chatbot"))
+    st.caption(t("Rule-based educational helper, not a generative AI model."))
     messages = st.session_state.setdefault("messages", [])
     for message in messages:
         with st.chat_message(message["role"]):
-            st.write(message["text"])
-    if query := st.chat_input("Ask about GC content, k-mers, transcription, translation or alignments"):
-        query = query.strip()
-        if not query:
-            return
-        topics = [
-            ("gc", "GC content is the percentage of DNA bases that are G or C."),
-            ("k-mer", "A k-mer is a contiguous window of k bases. The app counts overlapping windows."),
-            ("kmer", "A k-mer is a contiguous window of k bases. The app counts overlapping windows."),
-            ("transcri", "Transcription of a 5′→3′ coding strand replaces T with U."),
-            ("translat", "Translation reads three-base codons and maps them to amino acids."),
-            ("align", "Global alignment compares full sequences; local alignment finds the best matching region."),
-            ("hamming", "Hamming distance counts mismatches between equal-length sequences."),
-            ("complement", "The reverse complement reverses DNA and swaps A with T and C with G."),
-            ("gene", "Gene Finding scans candidate ORFs starting at ATG and ending at an in-frame stop codon."),
-        ]
-        response = next((answer for keyword, answer in topics if keyword in query.lower()),
-                        "I can explain GC content, k-mers, transcription, translation, alignment, Hamming distance, reverse complements and candidate ORFs.")
-        messages.extend([{"role": "user", "text": query}, {"role": "assistant", "text": response}])
+            st.write(t(message["text"]) if message["role"] == "assistant" else message["text"])
+    topic = st.selectbox(t("Choose a topic"), list(TOOL_HELP), format_func=label_formatter(), key="chat_topic")
+    if st.button(t("Explain topic")):
+        messages.extend([{"role":"user","text":t(topic)}, {"role":"assistant","text":TOOL_HELP[topic]}])
         st.rerun()
-    if st.button("Clear chat"):
+    if query := st.chat_input(t("Ask about a bioinformatics tool")):
+        query = query.strip()
+        if query:
+            matched = next((tool for tool in TOOL_HELP if
+                            tool.casefold() in query.casefold() or
+                            t(tool).casefold() in query.casefold()), None)
+            response = TOOL_HELP[matched] if matched else "Choose a topic above for an explanation."
+            messages.extend([{"role":"user","text":query},{"role":"assistant","text":response}])
+            st.rerun()
+    if st.button(t("Clear chat")):
         messages.clear()
         st.rerun()
 
 def footer():
     st.divider()
-    st.caption("Bioinformatics Tool • Educational project. Results are not clinical interpretations.")
+    st.caption(t("Bioinformatics Tool • Educational project. Results are not clinical interpretations."))
 
 def go_to(page):
     st.session_state["page_choice"] = page
 
 def top_navigation():
-    cols = st.columns(4)
+    cols = st.columns(5)
     for col, (label, page) in zip(cols, [
         ("Home", "Title Page"), ("DNA Tools", "Nucleotide Count"),
-        ("Alignments", "Global Alignment"), ("Learn More", "Learn More")
+        ("Alignments", "Global Alignment"), ("Learn More", "Learn More"), ("Try for Free", "Try Free")
     ]):
-        col.button(label, key="nav_" + page, on_click=go_to, args=(page,), width="stretch")
+        col.button(t(label), key="nav_" + page, on_click=go_to, args=(page,), width="stretch")
 
 def search_bar(pages):
-    query = st.sidebar.text_input("Search pages", placeholder="e.g. GC content")
+    query = st.sidebar.text_input(t("Search pages"), placeholder=t("e.g. GC content"), key="page_search")
     if query.strip():
-        results = [page for page in pages if query.lower().strip() in page.lower()]
+        results = [page for page in pages if query.casefold().strip() in page.casefold() or query.casefold().strip() in t(page).casefold()]
         if not results:
-            st.sidebar.caption("No matching pages.")
+            st.sidebar.caption(t("No matching pages."))
         for result in results:
-            st.sidebar.button(result, key="search_" + result, on_click=go_to, args=(result,))
+            st.sidebar.button(t(result), key="search_" + result, on_click=go_to, args=(result,))
 
 def error_404():
     apply_background_color("#F8D7DA")
-    st.error("Page not found.")
-    st.button("Back home", on_click=go_to, args=("Title Page",))
+    st.error(t("Page not found."))
+    st.button(t("Back home"), on_click=go_to, args=("Title Page",))
+
+def clean_public_url(raw):
+    try:
+        u = urlsplit(raw or "")
+        host = u.hostname
+        if u.scheme != "https" or not host or u.username or u.password or "." not in host:
+            return ""
+        if host.endswith((".local", ".localhost")) or host == "localhost":
+            return ""
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return ""
+        except ValueError:
+            pass
+        return urlunsplit(("https", u.netloc, u.path or "/", "", ""))
+    except ValueError:
+        return ""
+
+def public_app_url():
+    return clean_public_url(os.environ.get("BIO_APP_PUBLIC_URL")) or clean_public_url(st.context.url)
+
+def share_links(url):
+    return {
+        "X / Twitter": "https://twitter.com/intent/tweet?" + urlencode({"url": url, "text": t("Welcome to Bioinformatics Tool")}),
+        "Facebook": "https://www.facebook.com/sharer/sharer.php?" + urlencode({"u": url}),
+        "LinkedIn": "https://www.linkedin.com/sharing/share-offsite/?" + urlencode({"url": url}),
+        "Instagram": "https://www.instagram.com/",
+    }
+
+def snapchat_embed(url):
+    # Snap's Creative Kit Web, isolated from the app and loaded on demand.
+    return (
+        '<html><body><div class="snapchat-creative-kit-share" data-theme="light" '
+        'data-size="large" data-text="true" data-share-url="' + html.escape(url, quote=True) + '"></div>'
+        '<script src="https://sdk.snapkit.com/js/v1/create.js" async></script></body></html>'
+    )
 
 def add_social_sharing_buttons():
-    # The original deployment URL is not assumed to be this deployment.
-    # A verified public app URL can be configured by the app owner.
-    url = os.environ.get("BIO_APP_PUBLIC_URL", "")
-    if url.startswith("https://"):
-        from urllib.parse import quote
-        st.link_button("Share on LinkedIn", "https://www.linkedin.com/sharing/share-offsite/?url=" + quote(url, safe=""))
+    st.subheader(t("Share this app"))
+    url = public_app_url()
+    if not url:
+        st.caption(t("Sharing is available after public HTTPS deployment."))
+        return
+    links = share_links(url)
+    columns = st.columns(5)
+    for column, (name, target) in zip(columns, links.items()):
+        column.link_button(t(name), target, width="stretch", key="share_" + name)
+    if columns[4].button(t("Snapchat"), key="share_snapchat", width="stretch"):
+        st.session_state["show_snapchat"] = not st.session_state.get("show_snapchat", False)
+    if st.session_state.get("show_snapchat", False):
+        st.iframe(snapchat_embed(url), height=65, alt="Snapchat Creative Kit")
+        st.link_button(t("Open Snapchat Web"), "https://web.snapchat.com/")
+    st.caption(t("Copy the link below and paste it into Instagram or Snapchat if direct sharing is unavailable."))
+    st.code(url, language=None, wrap_lines=True)
 
-def contrasting_text(color):
-    rgb = [int(color[i:i+2],16)/255 for i in (1,3,5)]
-    linear = [v/12.92 if v <= 0.04045 else ((v+0.055)/1.055)**2.4 for v in rgb]
-    luminance = sum(v*w for v,w in zip(linear,(0.2126,0.7152,0.0722)))
-    return "#111111" if luminance > 0.20 else "#FFFFFF"
+def light_palette(color):
+    # Preserve already-light colors, lighten darker hues to at least WCAG AAA contrast.
+    rgb = [int(color[i:i+2], 16) for i in (1,3,5)]
+    def luminance(values):
+        return sum(w * (v/255/12.92 if v/255 <= .04045 else ((v/255+.055)/1.055)**2.4)
+                   for w,v in zip((.2126,.7152,.0722), values))
+    for white in range(0, 101):
+        candidate = [round(c*(1-white/100)+255*white/100) for c in rgb]
+        if (luminance(candidate)+.05)/(luminance([17]*3)+.05) >= 8:
+            return "#" + "".join(f"{c:02X}" for c in candidate)
+    return "#FFFFFF"
+
+PAGE_BASE_COLORS = {
+    "Title Page":"#D6EAF8", "Nucleotide Count":"#FFC0CB", "K-mer Analysis":"#008000",
+    "Gene Finding":"#00FF00", "Hamming Distance":"#D3D3D3", "Reverse Complement":"#FFD700",
+    "GC Content":"#A52A2A", "Transcription":"#FFA500", "Translation":"#FAD7A0",
+    "Sequence Alignment":"#808000", "Global Alignment":"#E0FFFF", "Local Alignment":"#FFDEAD",
+    "Interactive Page":"#24A19C", "Chatbot":"#8B5CF6", "About Us":"#F4ECF7",
+    "Testimonials Page":"#1656AD", "Certifications Page":"#401E12", "FAQs Page":"#F0CB07",
+    "Security Page":"#808080", "Privacy Policy":"#00B496", "Terms of Service":"#3C20A3",
+    "Contact Us":"#F472B6", "Feedback":"#60A5FA", "Newsletter":"#FB923C",
+    "UNSUBSCRIBE HERE":"#C084FC", "Lead Magnet":"#38BDF8", "Downloadable Content":"#2D9981",
+    "Signup Page":"#F87171", "Learn More":"#7C9C43", "Try Free":"#10B981",
+}
+PAGE_COLORS = {page: light_palette(color) for page, color in PAGE_BASE_COLORS.items()}
 
 def page_color_css(color):
-    text = contrasting_text(color)
     return f"""<style>
-    .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
-        background-color: {color} !important;
-        color: {text};
+    .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stHeader"] {{
+        background-color: {color} !important; color: #111111 !important;
     }}
-    [data-testid="stHeader"] {{ background-color: {color} !important; }}
-    [data-testid="stMain"] :is(h1,h2,h3,h4,h5,h6),
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"]:not([data-testid="stAlert"] *) > p,
-    [data-testid="stMain"] [data-testid="stCaptionContainer"],
-    [data-testid="stMain"] [data-testid="stCaptionContainer"] p,
-    [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
-    [data-testid="stMain"] [data-testid="stMetricLabel"] p,
-    [data-testid="stMain"] [data-testid="stMetricValue"],
-    [data-testid="stMain"] [data-testid="stImageCaption"],
-    [data-testid="stMain"] [data-testid="stSliderTickBarMin"],
-    [data-testid="stMain"] [data-testid="stSliderTickBarMax"] {{
-        color: {text} !important;
+    [data-testid="stSidebar"] {{background-color:#f0f4f8 !important; color:#111111 !important;}}
+    [data-testid="stMain"] :is(h1,h2,h3,h4,h5,h6,p,label),
+    [data-testid="stSidebar"] :is(h1,h2,h3,h4,p,label),
+    [data-testid="stMetricValue"], [data-testid="stMetricLabel"],
+    [data-testid="stImageCaption"], [data-testid="stCaptionContainer"],
+    [data-testid="stWidgetLabel"], [data-testid="stMarkdownContainer"] {{
+        color: #111111 !important;
     }}
-    [data-testid="stMain"] div[data-testid="stImage"] {{
-        border-radius: 10px;
-        padding: 8px;
-        overflow: hidden;
-    }}
+    [data-testid="stMain"] div[data-testid="stImage"] {{padding:8px;border-radius:10px;overflow:hidden;}}
     [data-testid="stMain"] div[data-testid="stImage"] img {{
-        object-fit: contain;
-        max-height: 440px;
-        width: 100%;
-        border-radius: 6px;
-        background-color: #ffffff;
+        object-fit:contain;max-height:440px;width:100%;border-radius:6px;background:#fff;
     }}
-    [data-testid="stMain"] .bio-hero h1,
-    [data-testid="stMain"] .bio-hero p,
-    [data-testid="stMain"] .bio-feature h3,
-    [data-testid="stMain"] .bio-feature p {{
-        color: #152018 !important;
+    [data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea,
+    [data-testid="stNumberInput"] input {{background:#fff !important;color:#111 !important;}}
+    [data-testid="stMain"] button[kind="primary"], [data-testid="stSidebar"] button[kind="primary"] {{
+        background:#B8E6BC !important; color:#111 !important; border:1px solid #176A54 !important;
     }}
+    [data-testid="stMain"] :is(button[kind="secondary"], a[kind="secondary"]),
+    [data-testid="stSidebar"] button[kind="secondary"] {{
+        background:#fff !important; color:#111 !important; border:1px solid #64748b !important;
+    }}
+    [data-testid="stMain"] button:hover, [data-testid="stSidebar"] button:hover {{
+        border-color:#176A54 !important;
+    }}
+    [data-testid="stCode"] {{background:#f8fafc !important;}}
+    [data-testid="stCode"] pre, [data-testid="stCode"] code {{color:#111 !important;}}
+    .bio-hero h1,.bio-hero p,.bio-feature h3,.bio-feature p {{color:#111 !important;}}
     </style>"""
 
 def apply_background_color(color):
-    if not st.session_state.get("high_contrast_mode", False):
-        st.markdown(page_color_css(color), unsafe_allow_html=True)
+    # Pages are styled centrally; high-contrast preference takes precedence.
+    pass
 
 def high_contrast_css():
-    return page_color_css("#111111") + """<style>
-    [data-testid="stSidebar"] {background-color: #111 !important; color: #fff;}
-    [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
-    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] > p,
-    [data-testid="stSidebar"] h1,[data-testid="stSidebar"] h2,[data-testid="stSidebar"] h3 {
-        color: #fff !important;
-    }
-    </style>"""
+    return page_color_css("#FFFFFF")
 
 def large_text_css():
     return """<style>.stApp p, .stApp label, .stApp button {font-size: 1.2rem !important;}</style>"""
@@ -476,14 +594,14 @@ def homepage():
     st.markdown("""
     <style>
     .bio-hero {
-        background: #4CAF50; color: #152018; text-align:center;
+        background: #B8E6BC; color: #111111; text-align:center;
         padding: 38px 20px; border-radius: 8px;
         box-shadow: 0 3px 10px rgba(0,0,0,.15);
     }
     .bio-hero h1 {margin:0; padding:0 0 10px;}
     .bio-hero p {margin:0;}
     .bio-feature {
-        background: #F1F1F1; color: #152018; text-align:center;
+        background: #F1F1F1; color: #111111; text-align:center;
         padding: 18px 16px; border-radius: 8px; min-height: 120px;
         box-shadow: 0 2px 4px rgba(0,0,0,.10);
     }
@@ -493,19 +611,19 @@ def homepage():
     }
     [data-testid="stMain"] button[kind="primary"] p {color: #222 !important;}
     </style>
-    <div class="bio-hero">
-        <h1>Welcome to Bioinformatics Tool 🧬</h1>
-        <p>An educational toolkit for DNA sequence analysis, alignment and interactive biology simulations.</p>
-    </div>
     """, unsafe_allow_html=True)
-    st.button("Get Started", type="primary", on_click=go_to, args=("Nucleotide Count",))
+    st.markdown('<div class="bio-hero"><h1>' + t("Welcome to Bioinformatics Tool") + ' 🧬</h1><p>' + t("An educational toolkit for DNA sequence analysis, alignment and interactive biology simulations.") + '</p></div>', unsafe_allow_html=True)
+    actions = st.columns(3)
+    actions[0].button(t("Get Started"), type="primary", on_click=go_to, args=("Nucleotide Count",), width="stretch")
+    actions[1].button(t("Try for Free"), key="home_try", on_click=go_to, args=("Try Free",), width="stretch")
+    actions[2].button(t("Learn More"), key="home_learn", on_click=go_to, args=("Learn More",), width="stretch")
     cols = st.columns(3)
     for col, heading, body in zip(cols,
         ("Sequence analysis", "Compare DNA", "Explore biology"),
         ("Count nucleotides, evaluate GC content and find k-mers.",
          "Compare sequences and perform local or global alignments.",
          "Transcribe, translate and explore simulated gene expression.")):
-        col.markdown(f'<div class="bio-feature"><h3>{heading}</h3><p>{body}</p></div>',
+        col.markdown(f'<div class="bio-feature"><h3>{t(heading)}</h3><p>{t(body)}</p></div>',
                      unsafe_allow_html=True)
 
 def protein_decay(initial_concentration, time_constant, time_points):
@@ -537,103 +655,103 @@ def cluster_expression(expression, n_clusters):
     return labels
 
 def interactive_page():
-    st.caption("All datasets here are synthetic, reproducible educational demonstrations, not experimental measurements.")
+    st.caption(t("All datasets here are synthetic, reproducible educational demonstrations, not experimental measurements."))
     rng = np.random.default_rng(10)
     # Gene Expression Visualization Section
-    st.header("Gene Expression Visualization")
+    st.header(t("Gene Expression Visualization"))
     
     # Select gene to view
-    genes = ["Gene A", "Gene B", "Gene C", "Gene D"]
-    selected_gene = st.selectbox("Select Gene", genes)
+    genes = [t("Gene") + " " + letter for letter in "ABCD"]
+    selected_gene = st.selectbox(t("Select Gene"), genes)
     
     # Simulate gene expression data (expression levels of genes over time or conditions)
-    time_points = ["Condition 1", "Condition 2", "Condition 3", "Condition 4", "Condition 5"]
+    time_points = [t("Condition") + " " + str(i) for i in range(1,6)]
     data = {
-        "Gene A": rng.random(5) * 10,
-        "Gene B": rng.random(5) * 10,
-        "Gene C": rng.random(5) * 10,
-        "Gene D": rng.random(5) * 10,
+        t("Gene") + " A": rng.random(5) * 10,
+        t("Gene") + " B": rng.random(5) * 10,
+        t("Gene") + " C": rng.random(5) * 10,
+        t("Gene") + " D": rng.random(5) * 10,
     }
     
     df = pd.DataFrame(data, index=time_points)
     
     # Display the selected gene's expression data as a line chart
-    st.subheader(f"{selected_gene} Expression Across Conditions")
+    st.subheader(t("Expression Across Conditions") + " — " + selected_gene)
     st.line_chart(df[selected_gene])
 
     # Protein Concentration Visualization Section
-    st.header("Protein Concentration Over Time")
+    st.header(t("Protein Concentration Over Time"))
     
     # Interactive sliders for protein concentration model
-    initial_concentration = st.slider("Initial Protein Concentration", 1, 20, 10)
-    decay_rate = st.slider("Decay time constant (minutes)", 1, 100, 50)
+    initial_concentration = st.slider(t("Initial Protein Concentration"), 1, 20, 10)
+    decay_rate = st.slider(t("Decay time constant (minutes)"), 1, 100, 50)
     
     # Simulate protein concentration levels over time (exponential decay)
     time_points = np.arange(0, 100, 1)  # Time from 0 to 100 minutes
     protein_concentration = protein_decay(initial_concentration, decay_rate, time_points)
     
     # Display the protein concentration data as a line chart
-    st.subheader("Protein Concentration vs. Time")
-    st.line_chart(pd.DataFrame(protein_concentration, index=time_points, columns=["Concentration"]))
+    st.subheader(t("Protein Concentration vs. Time"))
+    st.line_chart(pd.DataFrame(protein_concentration, index=time_points, columns=[t("Concentration")]))
 
     # Random Walk Simulation for Molecular Diffusion
-    st.header("Molecular Diffusion Simulation (Random Walk)")
+    st.header(t("Molecular Diffusion Simulation (Random Walk)"))
     
     # Set interactive parameters for the simulation
-    steps = st.slider("Number of steps", 10, 500, 100)
-    step_size = st.slider("Step size (movement per step)", 1, 10, 2)
+    steps = st.slider(t("Number of steps"), 10, 500, 100)
+    step_size = st.slider(t("Step size (movement per step)"), 1, 10, 2)
     
     # Simulate a random walk (molecule diffusion)
     walk = random_walk(steps, step_size)
     
     # Display the random walk as a line chart
-    st.subheader("Random Walk Simulation of Molecule Diffusion")
+    st.subheader(t("Random Walk Simulation of Molecule Diffusion"))
     st.line_chart(walk)
 
     # DNA Sequence Base Composition Visualization
-    st.header("DNA Sequence Base Composition")
+    st.header(t("DNA Sequence Base Composition"))
     
     # Input DNA sequence
-    dna_sequence = st.text_area("Enter DNA Sequence", "ATGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCGATCGTACG")
+    dna_sequence = st.text_area(t("Enter DNA Sequence"), "ATGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCGATCGTACG")
     
     # Count base compositions (A, T, C, G)
     try:
         base_composition = get_nucleotide_count(dna_sequence)
     except ValueError as exc:
         base_composition = None
-        st.warning(str(exc))
+        st.warning(t_error(str(exc)))
     
     # Display the base composition as a bar chart
-    st.subheader("Base Composition of DNA Sequence")
+    st.subheader(t("Base Composition of DNA Sequence"))
     if base_composition is not None:
-        st.bar_chart(pd.DataFrame({"Count": base_composition}))
+        st.bar_chart(pd.DataFrame({t("Count"): base_composition}))
 
     # Gene Clustering Visualization Section
-    st.header("Simulated Gene Expression Clustering")
-    st.caption("Average-link hierarchical clustering of synthetic expression profiles using Euclidean distances. Cluster labels are illustrative, not biological annotations.")
+    st.header(t("Simulated Gene Expression Clustering"))
+    st.caption(t("Average-link hierarchical clustering of synthetic expression profiles using Euclidean distances. Cluster labels are illustrative, not biological annotations."))
     
     # Adjust number of genes and conditions
-    num_genes = st.slider("Number of Genes", 1, 10, 5)
-    num_conditions = st.slider("Number of Conditions", 1, 10, 4)
+    num_genes = st.slider(t("Number of Genes"), 1, 10, 5)
+    num_conditions = st.slider(t("Number of Conditions"), 1, 10, 4)
     
     # Simulate gene expression data
-    genes = [f"Gene {i+1}" for i in range(num_genes)]
-    conditions = [f"Condition {i+1}" for i in range(num_conditions)]
+    genes = [t("Gene") + f" {i+1}" for i in range(num_genes)]
+    conditions = [t("Condition") + f" {i+1}" for i in range(num_conditions)]
     expression_data = np.random.default_rng(12).random((num_genes, num_conditions)) * 10  # Independent, reproducible synthetic data
     
     # Convert the data to a pandas DataFrame for better visualization
     df = pd.DataFrame(expression_data, index=genes, columns=conditions)
     
     # Assign clusters with an actual agglomerative algorithm, not just color formatting.
-    cluster_count = st.slider("Number of clusters", 1, num_genes, min(2, num_genes)) if num_genes > 1 else 1
+    cluster_count = st.slider(t("Number of clusters"), 1, num_genes, min(2, num_genes)) if num_genes > 1 else 1
     labels = cluster_expression(expression_data, cluster_count)
-    df.insert(0, "Cluster", labels)
-    df = df.sort_values("Cluster", kind="stable")
-    st.subheader("Gene Expression Data")
+    df.insert(0, t("Cluster"), labels)
+    df = df.sort_values(t("Cluster"), kind="stable")
+    st.subheader(t("Gene Expression Data"))
     st.dataframe(df)
     
     # Highlight high-expression values without coloring the numeric cluster labels.
-    st.subheader("Gene Expression Color-Coded Table")
+    st.subheader(t("Gene Expression Color-Coded Table"))
     styled_df = df.style.map(lambda val: 'background-color: yellow; color: black' if val > 8 else '', subset=conditions)
     
     # Display the table with simple coloring (no gradient, just yellow highlighting for high values)
@@ -781,159 +899,159 @@ def title_page():
 
 def about_us_page():
     apply_background_color("#F4ECF7")
-    st.title("About Us")
-    st.write("This educational bioinformatics project helps students explore DNA sequence analysis and comparisons.")
+    st.title(t("About Us"))
+    st.write(t("This educational bioinformatics project helps students explore DNA sequence analysis and comparisons."))
     display_image1()
-    st.button("Contact", on_click=go_to, args=("Contact Us",))
+    st.button(t("Contact"), on_click=go_to, args=("Contact Us",))
 
 def nucleotide_count_page():
     apply_background_color("#FFC0CB")
-    st.header("Nucleotide Count")
-    sequence = st.text_area("Enter a DNA sequence:", key="nucleotide_input")
+    st.header(t("Nucleotide Count"))
+    sequence = st.text_area(t("Enter a DNA sequence:"), key="nucleotide_input")
     if sequence:
         try:
             counts = get_nucleotide_count(sequence)
             cols = st.columns(4)
             for col, (base, count) in zip(cols, counts.items()):
                 col.metric(base, count)
-            st.bar_chart(pd.DataFrame({"Count": counts}))
+            st.bar_chart(pd.DataFrame({t("Count"): counts}))
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image2()
 
 def kmer_analysis_page():
     apply_background_color("#008000")
-    st.header("K-mer Analysis")
-    sequence = st.text_area("Enter a DNA sequence:", key="kmer_input")
-    k = st.number_input("Enter the value of k:", min_value=1, max_value=100, value=3, step=1)
+    st.header(t("K-mer Analysis"))
+    sequence = st.text_area(t("Enter a DNA sequence:"), key="kmer_input")
+    k = st.number_input(t("Enter the value of k:"), min_value=1, max_value=100, value=st.session_state.get("kmer_k", 3), step=1, key="kmer_k")
     if sequence:
         try:
             kmers = kmer_analysis(sequence, int(k))
-            table = pd.DataFrame(kmers.items(), columns=["K-mer", "Count"]).sort_values("Count", ascending=False)
+            table = pd.DataFrame(kmers.items(), columns=[t("K-mer"), t("Count")]).sort_values(t("Count"), ascending=False)
             st.dataframe(table, hide_index=True, width="stretch")
-            st.download_button("Download k-mer counts", table.to_csv(index=False), "kmers.csv", "text/csv")
+            st.download_button(t("Download k-mer counts"), table.to_csv(index=False), "kmers.csv", "text/csv")
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image3()
 
 def gene_finding_page():
     apply_background_color("#00FF00")
-    st.header("Gene Finding")
-    st.caption("Candidate open reading frames on the provided 5′→3′ strand only; not confirmed genes. Coordinates are 1-based and inclusive.")
-    sequence = st.text_area("Enter a DNA sequence:", key="gene_input")
+    st.header(t("Gene Finding"))
+    st.caption(t("Candidate open reading frames on the provided 5′→3′ strand only; not confirmed genes. Coordinates are 1-based and inclusive."))
+    sequence = st.text_area(t("Enter a DNA sequence:"), key="gene_input")
     if sequence:
         try:
             genes = find_genes(sequence)
             if genes:
-                df = pd.DataFrame(genes, columns=["Start", "Stop (inclusive)", "Frame"])
-                df["Length (nt)"] = df["Stop (inclusive)"] - df["Start"] + 1
+                df = pd.DataFrame(genes, columns=[t("Start"), t("Stop (inclusive)"), t("Frame")])
+                df[t("Length (nt)")] = df[t("Stop (inclusive)")] - df[t("Start")] + 1
                 st.dataframe(df, hide_index=True, width="stretch")
-                selected = st.selectbox("Inspect candidate ORF", range(len(genes)),
+                selected = st.selectbox(t("Inspect candidate ORF"), range(len(genes)),
                                         format_func=lambda idx: f"ORF {idx + 1}: {genes[idx][0]}–{genes[idx][1]}")
                 start, end, _ = genes[selected]
                 candidate = normalize_sequence(sequence)[start - 1:end]
                 st.code(candidate, language=None)
             else:
-                st.info("No complete ATG-to-stop open reading frames were found.")
+                st.info(t("No complete ATG-to-stop open reading frames were found."))
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image4()
 
 def hamming_distance_page():
     apply_background_color("#D3D3D3")
-    st.header("Hamming Distance")
-    seq1 = st.text_area("Enter a DNA sequence:", key="hamming_seq1")
-    seq2 = st.text_area("Enter another DNA sequence:", key="hamming_seq2")
+    st.header(t("Hamming Distance"))
+    seq1 = st.text_area(t("Enter a DNA sequence:"), key="hamming_seq1")
+    seq2 = st.text_area(t("Enter another DNA sequence:"), key="hamming_seq2")
     if seq1 and seq2:
         try:
-            st.metric("Hamming Distance", hamming_distance(seq1, seq2))
+            st.metric(t("Hamming Distance"), hamming_distance(seq1, seq2))
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image5()
 
 def reverse_complement_page():
     apply_background_color("#FFD700")
-    st.header("Reverse Complement")
-    sequence = st.text_area("Enter a DNA sequence (5′→3′):", key="reverse_input")
+    st.header(t("Reverse Complement"))
+    sequence = st.text_area(t("Enter a DNA sequence (5′→3′):"), key="reverse_input")
     if sequence:
         try:
             st.code(reverse_complement(sequence), language=None)
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image6()
 
 def gc_content_page():
     apply_background_color("#A52A2A")
-    st.header("GC Content")
-    sequence = st.text_area("Enter a DNA sequence:", key="gc_input")
+    st.header(t("GC Content"))
+    sequence = st.text_area(t("Enter a DNA sequence:"), key="gc_input")
     if sequence:
         try:
-            st.metric("GC Content", f"{gc_content(sequence):.2f}%")
+            st.metric(t("GC Content"), f"{gc_content(sequence):.2f}%")
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image7()
 
 def transcription_page():
     apply_background_color("#FFA500")
-    st.header("Transcription")
-    strand = st.radio("Input strand (written 5′→3′)", ["Coding strand", "Template strand"])
-    sequence = st.text_area("Enter a DNA sequence:", key="transcription_input")
+    st.header(t("Transcription"))
+    strand = st.radio(t("Input strand (written 5′→3′)"), ["Coding strand", "Template strand"], format_func=label_formatter(), key="strand_choice")
+    sequence = st.text_area(t("Enter a DNA sequence:"), key="transcription_input")
     if sequence:
         try:
-            st.write("RNA sequence (5′→3′)")
+            st.write(t("RNA sequence (5′→3′)"))
             st.code(transcription(sequence, "coding" if strand == "Coding strand" else "template"), language=None)
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image8()
 
 def translation_page():
     apply_background_color("#FAD7A0")
-    st.header("Translation")
-    st.caption("Enter coding DNA or RNA in the 5′→3′ direction. * denotes a stop codon. Translation is a frame-wise codon display, not protein prediction.")
-    sequence = st.text_area("Enter a DNA or RNA sequence:", key="translation_input")
-    frame = st.selectbox("Reading frame", [1, 2, 3])
+    st.header(t("Translation"))
+    st.caption(t("Enter coding DNA or RNA in the 5′→3′ direction. * denotes a stop codon. Translation is a frame-wise codon display, not protein prediction."))
+    sequence = st.text_area(t("Enter a DNA or RNA sequence:"), key="translation_input")
+    frame = st.selectbox(t("Reading frame"), [1, 2, 3], key="translation_frame")
     if sequence:
         try:
             protein = translation(sequence, frame - 1)
             if not protein:
-                st.warning("There is no complete codon in this frame.")
+                st.warning(t("There is no complete codon in this frame."))
             else:
                 st.code(protein, language=None)
             remaining = len("".join(sequence.split())) - (frame - 1)
             if remaining > 0 and remaining % 3:
-                st.caption("Trailing incomplete codon ignored.")
+                st.caption(t("Trailing incomplete codon ignored."))
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image9()
 
 def sequence_alignment_page():
     apply_background_color("#808000")
-    st.header("Sequence Alignment — similarity")
-    st.caption("Heuristic matching-block similarity, averaged in both directions. It is not percent sequence identity; use Global or Local Alignment for scored biological alignments.")
-    seq1 = st.text_area("Enter a DNA sequence:", key="similarity_seq1")
-    seq2 = st.text_area("Enter another DNA sequence:", key="similarity_seq2")
+    st.header(t("Sequence Alignment — similarity"))
+    st.caption(t("Heuristic matching-block similarity, averaged in both directions. It is not percent sequence identity; use Global or Local Alignment for scored biological alignments."))
+    seq1 = st.text_area(t("Enter a DNA sequence:"), key="similarity_seq1")
+    seq2 = st.text_area(t("Enter another DNA sequence:"), key="similarity_seq2")
     if seq1 and seq2:
         try:
-            st.metric("Sequence similarity ratio", f"{sequence_alignment(seq1, seq2):.2f}%")
+            st.metric(t("Sequence similarity ratio"), f"{sequence_alignment(seq1, seq2):.2f}%")
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
     display_image10()
 
 def alignment_page(mode):
-    st.header(f"{mode.title()} Sequence Alignment")
-    st.caption("Match +2, mismatch −1, gap open −2, gap extension −0.5. Shows one optimal alignment. Limit: 2,000 bases per input.")
-    seq1 = st.text_area("Enter a DNA sequence:", key=mode+"_seq1")
-    seq2 = st.text_area("Enter another DNA sequence:", key=mode+"_seq2")
+    st.header(t("Global Sequence Alignment" if mode == "global" else "Local Sequence Alignment"))
+    st.caption(t("Match +2, mismatch −1, gap open −2, gap extension −0.5. Shows one optimal alignment. Limit: 2,000 bases per input."))
+    seq1 = st.text_area(t("Enter a DNA sequence:"), key=mode+"_seq1")
+    seq2 = st.text_area(t("Enter another DNA sequence:"), key=mode+"_seq2")
     if seq1 and seq2:
         try:
             result = align_sequences(seq1, seq2, mode)
             if result is None:
-                st.info("No positive-scoring local alignment was found.")
+                st.info(t("No positive-scoring local alignment was found."))
             else:
-                st.metric("Alignment score", f"{result.score:g}")
+                st.metric(t("Alignment score"), f"{result.score:g}")
                 st.code(str(result), language=None)
         except ValueError as exc:
-            st.error(str(exc))
+            st.error(t_error(str(exc)))
 
 def global_alignment_page():
     apply_background_color("#E0FFFF")
@@ -947,52 +1065,49 @@ def local_alignment_page():
 
 def testimonials_page():
     apply_background_color("#1656AD")
-    st.title("Testimonials & Case Studies")
-    st.info("No verified user testimonials or published case studies have been supplied.")
-    st.write("Example applications: comparing DNA fragments, counting k-mers, and exploring nucleotide composition.")
+    st.title(t("Testimonials & Case Studies"))
+    st.info(t("No verified user testimonials or published case studies have been supplied."))
+    st.write(t("Example applications: comparing DNA fragments, counting k-mers, and exploring nucleotide composition."))
     display_image13()
 
 def certifications_page():
     apply_background_color("#401E12")
-    st.title("Certifications & Partnerships")
-    st.info("No certifications or partnerships have been verified for this educational project.")
+    st.title(t("Certifications & Partnerships"))
+    st.info(t("No certifications or partnerships have been verified for this educational project."))
     display_image14()
 
 def faqs_page():
     apply_background_color("#F0CB07")
-    st.title("FAQs")
-    st.write("""
-**Is the tool free?** Yes, all educational analysis tools are available without logging in.
-
-**Can I analyze whole genomes?** No. This app accepts small plain DNA sequences; the alignment tools limit inputs to 2,000 bases.
-
-**Is this clinical software?** No. Use public or synthetic sequences, not personal or clinical data.
-""")
+    st.title(t("FAQs"))
+    for line in ("All educational tools are free to use without an account.",
+                 "The tools accept short DNA sequences, not whole genomes.",
+                 "Use only public or synthetic sequences. This is an educational demo."):
+        st.write(t(line))
     display_image15()
 
 def security_page():
     apply_background_color("#808080")
-    st.title("Security")
-    st.write("""
-- Demo account passwords are salted and hashed with PBKDF2-HMAC-SHA256.
-- Local SQLite storage uses parameterized queries.
-- Do not use this demo for sensitive or clinical information. It has not undergone a security audit and is not a production authentication system.
-- Transport encryption, backups and access controls depend on how the app is deployed.
-""")
+    st.title(t("Security"))
+    for line in ("Demo passwords are salted and hashed; local storage uses parameterized queries.",
+                 "This demo is not audited or intended for sensitive or clinical data.",
+                 "Transport security and backups depend on deployment."):
+        st.write(t(line))
     display_image16()
 
 def privacy_policy():
     apply_background_color("#00B496")
-    st.title("Privacy")
-    st.write("""
-Sequence analyses are processed by the Streamlit server, and are not intentionally written to the local database by this app. Account details, form submissions and newsletter opt-ins are stored in a local SQLite file. No external analytics or mail service is configured. The local app operator can access that file; hosting providers may also maintain logs. Use synthetic or public data and a unique demo password.
-""")
+    st.title(t("Privacy"))
+    for line in ("Sequence analysis is processed by the server and is not intentionally saved.",
+                 "Accounts, feedback and subscriptions are stored locally; no external email or analytics is connected.",
+                 "The app operator and hosting provider may access stored information or logs.",
+                 "Use only public or synthetic sequences. This is an educational demo."):
+        st.write(t(line))
     display_image17()
 
 def terms_of_service():
     apply_background_color("#3C20A3")
-    st.title("Terms of Use")
-    st.write("This educational tool is provided for learning and experimentation. Do not submit confidential, personal or clinical sequence data. Verify results independently before using them for research or other decisions.")
+    st.title(t("Terms of Use"))
+    st.write(t("Use only public or synthetic sequences. This is an educational demo. Verify results independently."))
     display_image18()
 
 PAGES = {
@@ -1015,26 +1130,280 @@ def main():
     st.set_page_config(page_title="Bioinformatics Tool", page_icon="🧬", layout="wide")
     if "page_choice" not in st.session_state:
         st.session_state["page_choice"] = "Title Page"
-    st.sidebar.title("Bioinformatics Tool")
-    selected_language = st.sidebar.selectbox("Welcome language", list(languages))
-    st.sidebar.caption("Changes the welcome message only; tools are in English.")
-    st.sidebar.write(languages[selected_language])
+    st.sidebar.selectbox("Language / भाषा / 语言", list(LANGUAGE_NAMES), key="selected_language",
+                         format_func=lambda name: LANGUAGE_NAMES[name])
+    st.sidebar.title(t("Bioinformatics Tool"))
+    st.sidebar.caption(t("Choose a language for the entire interface."))
     search_bar(PAGES)
     top_navigation()
-    page = st.sidebar.radio("Select a page:", list(PAGES), key="page_choice")
-    with st.sidebar.expander("Accessibility Settings"):
-        if st.checkbox("Enable High Contrast Mode", key="high_contrast_mode"):
-            st.markdown(high_contrast_css(), unsafe_allow_html=True)
-        if st.checkbox("Enable Larger Text"):
+    page = st.sidebar.radio(t("Select a page:"), list(PAGES), key="page_choice", format_func=label_formatter())
+    with st.sidebar.expander(t("Accessibility Settings")):
+        contrast = st.checkbox(t("Enable High Contrast Mode"), key="high_contrast_mode")
+        if st.checkbox(t("Enable Larger Text"), key="large_text_mode"):
             st.markdown(large_text_css(), unsafe_allow_html=True)
-        if st.checkbox("Enable Grayscale Mode"):
+        if st.checkbox(t("Enable Grayscale Mode"), key="grayscale_mode"):
             st.markdown(gray_scale_css(), unsafe_allow_html=True)
+    st.markdown(page_color_css("#FFFFFF" if contrast else PAGE_COLORS.get(page, "#F8D7DA")), unsafe_allow_html=True)
     authentication_sidebar()
-    page_function = PAGES.get(page, error_404)
-    page_function()
+    if st.session_state.get("pending_example") == page:
+        for key, value in TOOL_EXAMPLES[page].items():
+            st.session_state[key] = value
+        st.session_state.pop("pending_example", None)
+    PAGES.get(page, error_404)()
     add_social_sharing_buttons()
     footer()
 
+
+
+TRANSLATIONS = {
+    "About Us": ["Sobre nosotros", "À propos", "Über uns", "અમારા વિશે", "हमारे बारे में", "关于我们", "私たちについて"],
+    "Accessibility Settings": ["Accesibilidad", "Accessibilité", "Barrierefreiheit", "સુગમતા", "सुलभता", "无障碍设置", "アクセシビリティ"],
+    "Account (optional)": ["Cuenta (opcional)", "Compte (facultatif)", "Konto (optional)", "ખાતું (વૈકલ્પિક)", "खाता (वैकल्पिक)", "账户（可选）", "アカウント（任意）"],
+    "Account created! Sign in using the sidebar.": ["Cuenta creada. Inicia sesión en la barra lateral.", "Compte créé. Connectez-vous dans la barre latérale.", "Konto erstellt. In der Seitenleiste anmelden.", "ખાતું બન્યું. સાઇડબારમાં પ્રવેશ કરો.", "खाता बन गया। साइडबार से लॉग इन करें।", "账户已创建，请从侧边栏登录。", "登録完了。サイドバーからログインしてください。"],
+    "Accounts, feedback and subscriptions are stored locally; no external email or analytics is connected.": ["Cuentas, comentarios y suscripciones locales; sin correo ni analítica externos.", "Comptes, commentaires et abonnements locaux ; ni mail ni analyse externe.", "Konten, Feedback und Abos lokal; keine externen Mail- oder Analysedienste.", "ખાતાં, પ્રતિસાદ, સબ્સ્ક્રિપ્શન સ્થાનિક; બાહ્ય ઇમેઇલ કે એનાલિટિક્સ નહીં.", "खाते, प्रतिक्रिया और सदस्यताएँ स्थानीय; बाहरी ईमेल या एनालिटिक्स नहीं।", "账户、反馈、订阅本地保存；未连接外部邮件或分析。", "アカウント、フィードバック、購読はローカル保存。外部メール・分析未接続。"],
+    "Alignment score": ["Puntuación de alineación", "Score d’alignement", "Alignment-Punktzahl", "ગોઠવણી સ્કોર", "संरेखण स्कोर", "比对得分", "アラインメントスコア"],
+    "Alignments": ["Alineaciones", "Alignements", "Alignments", "ગોઠવણીઓ", "संरेखण", "序列比对", "アラインメント"],
+    "All datasets here are synthetic, reproducible educational demonstrations, not experimental measurements.": ["Datos sintéticos reproducibles para aprender, no mediciones experimentales.", "Données synthétiques reproductibles, pas des mesures expérimentales.", "Reproduzierbare synthetische Lerndaten, keine Messungen.", "આ શૈક્ષણિક કૃત્રિમ ડેટા છે, પ્રયોગના માપ નહીં.", "ये पुनरुत्पाद्य कृत्रिम शैक्षिक डेटा हैं, प्रायोगिक माप नहीं।", "这些是可复现的合成教学数据，不是实验测量。", "再現可能な合成教育データであり、実験測定ではありません。"],
+    "All educational tools are free to use without an account.": ["Todas las herramientas educativas son gratuitas y no requieren cuenta.", "Tous les outils éducatifs sont gratuits, sans compte.", "Alle Lernwerkzeuge sind kostenlos und ohne Konto nutzbar.", "બધા શૈક્ષણિક સાધનો ખાતા વિના મફત છે.", "सभी शैक्षिक उपकरण बिना खाते के निःशुल्क हैं।", "所有教学工具均免费，无需账户。", "すべての教育ツールは無料で、アカウント不要です。"],
+    "An educational toolkit for DNA sequence analysis, alignment and interactive biology simulations.": ["Herramientas educativas de análisis de ADN, alineación y simulación biológica.", "Outils éducatifs pour analyser et aligner l’ADN et simuler la biologie.", "Lernwerkzeuge für DNA-Analyse, Alignment und biologische Simulationen.", "ડીએનએ વિશ્લેષણ, ગોઠવણી અને જીવવિજ્ઞાન સિમ્યુલેશન માટે શૈક્ષણિક સાધનો.", "डीएनए विश्लेषण, संरेखण और जीवविज्ञान सिमुलेशन के शैक्षिक उपकरण।", "DNA分析、比对和交互生物模拟教学工具。", "DNA解析、アラインメント、対話型生物シミュレーションの教育ツール。"],
+    "Ask about a bioinformatics tool": ["Pregunta sobre una herramienta", "Posez une question sur un outil", "Frage zu einem Bioinformatik-Werkzeug", "બાયોઇન્ફોર્મેટિક્સ સાધન વિશે પૂછો", "जैवसूचना विज्ञान उपकरण के बारे में पूछें", "询问生物信息学工具", "バイオ情報ツールについて質問"],
+    "Average-link hierarchical clustering of synthetic expression profiles using Euclidean distances. Cluster labels are illustrative, not biological annotations.": ["Agrupación jerárquica de datos sintéticos por distancia euclídea y enlace promedio; no anotaciones biológicas.", "Classification hiérarchique moyenne de données synthétiques, distance euclidienne ; pas d’annotations biologiques.", "Hierarchisches Average-Link-Clustering synthetischer Daten mit euklidischer Distanz; keine biologischen Annotationen.", "કૃત્રિમ અભિવ્યક્તિનું યુક્લિડિયન અંતરથી સરેરાશ-લિંક ક્લસ્ટરિંગ; જૈવિક ટિપ્પણી નહીં.", "कृत्रिम अभिव्यक्ति का यूक्लिडियन दूरी से औसत-लिंक पदानुक्रमित क्लस्टरिंग; जैविक एनोटेशन नहीं।", "合成表达数据的欧氏距离平均链接层次聚类；标签不代表生物注释。", "合成発現データをユークリッド距離・平均連結法で階層クラスタリング。生物学的注釈ではありません。"],
+    "Back home": ["Volver al inicio", "Retour à l’accueil", "Zur Startseite", "હોમ પર પાછા", "होम पर वापस", "返回首页", "ホームに戻る"],
+    "Base Composition of DNA Sequence": ["Composición de bases del ADN", "Composition en bases de l’ADN", "DNA-Basenzusammensetzung", "ડીએનએ બેઝ રચના", "डीएनए क्षार संरचना", "DNA碱基组成", "DNA塩基組成"],
+    "Bioinformatics Chatbot": ["Chatbot de bioinformática", "Chatbot de bioinformatique", "Bioinformatik-Chatbot", "બાયોઇન્ફોર્મેટિક્સ ચેટબોટ", "जैवसूचना विज्ञान चैटबॉट", "生物信息学聊天助手", "バイオ情報チャットボット"],
+    "Bioinformatics Tool": ["Herramienta de bioinformática", "Outil de bioinformatique", "Bioinformatik-Werkzeug", "બાયોઇન્ફોર્મેટિક્સ સાધન", "जैवसूचना विज्ञान उपकरण", "生物信息学工具", "バイオ情報ツール"],
+    "Bioinformatics Tool — quick reference": ["Bioinformática — guía rápida", "Bioinformatique — aide-mémoire", "Bioinformatik — Kurzübersicht", "બાયોઇન્ફોર્મેટિક્સ — ઝડપી માર્ગદર્શિકા", "जैवसूचना विज्ञान — त्वरित संदर्भ", "生物信息学快速指南", "バイオ情報クイックガイド"],
+    "Bioinformatics Tool • Educational project. Results are not clinical interpretations.": ["Proyecto educativo. Resultados no clínicos.", "Projet éducatif. Résultats non cliniques.", "Lernprojekt. Keine klinische Interpretation.", "શૈક્ષણિક પ્રોજેક્ટ. ક્લિનિકલ અર્થઘટન નહીં.", "शैक्षिक परियोजना। नैदानिक व्याख्या नहीं।", "教学项目，结果不作临床解释。", "教育プロジェクト。臨床解釈ではありません。"],
+    "Bioinformatics illustration": ["Herramienta de bioinformática — Ilustración", "Outil de bioinformatique — Illustration", "Bioinformatik-Werkzeug — Abbildung", "બાયોઇન્ફોર્મેટિક્સ સાધન — ચિત્ર", "जैवसूचना विज्ञान उपकरण — चित्र", "生物信息学工具 — 示意图", "バイオ情報ツール — 図"],
+    "Candidate open reading frames on the provided 5′→3′ strand only; not confirmed genes. Coordinates are 1-based and inclusive.": ["Marcos abiertos candidatos en la hebra 5′→3′, no genes confirmados. Coordenadas inclusivas desde 1.", "Cadres ouverts candidats sur le brin 5′→3′, pas de gènes confirmés. Coordonnées inclusives à partir de 1.", "Kandidaten-ORFs im 5′→3′-Strang, keine bestätigten Gene. Koordinaten inklusiv ab 1.", "માત્ર 5′→3′ સ્ટ્રાન્ડના સંભવિત ORF; પુષ્ટિ થયેલા જીન નહીં. સ્થાન 1થી સમાવેશક.", "केवल 5′→3′ स्ट्रैंड के संभावित ORF; पुष्टि किए जीन नहीं। निर्देशांक 1 से समावेशी।", "仅给定5′→3′链的候选开放阅读框，并非已确认基因。坐标从1开始且含端点。", "入力5′→3′鎖の候補ORFであり、確定遺伝子ではありません。座標は1始まり・両端含む。"],
+    "Certifications & Partnerships": ["Certificaciones y alianzas", "Certifications et partenariats", "Zertifizierungen und Partnerschaften", "પ્રમાણપત્રો અને ભાગીદારી", "प्रमाणपत्र और साझेदारियाँ", "认证与合作", "認証と提携"],
+    "Certifications Page": ["Certificaciones y alianzas", "Certifications et partenariats", "Zertifizierungen und Partnerschaften", "પ્રમાણપત્રો અને ભાગીદારી", "प्रमाणपत्र और साझेदारियाँ", "认证与合作", "認証と提携"],
+    "Chatbot": ["Chatbot", "Chatbot", "Chatbot", "ચેટબોટ", "चैटबॉट", "聊天助手", "チャットボット"],
+    "Choose a Username": ["Elige un usuario", "Choisir un identifiant", "Benutzernamen wählen", "વપરાશકર્તા નામ પસંદ કરો", "उपयोगकर्ता नाम चुनें", "选择用户名", "ユーザー名を選択"],
+    "Choose a language for the entire interface.": ["Elige el idioma de toda la interfaz.", "Choisissez la langue de toute l’interface.", "Sprache der gesamten Oberfläche wählen.", "સમગ્ર ઇન્ટરફેસની ભાષા પસંદ કરો.", "पूरे इंटरफ़ेस की भाषा चुनें।", "选择整个界面的语言。", "画面全体の言語を選択。"],
+    "Choose a password between 8 and 128 characters.": ["Contraseña de 8 a 128 caracteres.", "Mot de passe de 8 à 128 caractères.", "Passwort mit 8–128 Zeichen.", "8 થી 128 અક્ષરનો પાસવર્ડ.", "8 से 128 वर्ण का पासवर्ड।", "密码需8–128字符。", "パスワードは8～128文字。"],
+    "Choose a tool": ["Elige una herramienta", "Choisir un outil", "Werkzeug wählen", "સાધન પસંદ કરો", "उपकरण चुनें", "选择工具", "ツールを選択"],
+    "Choose a topic": ["Elige un tema", "Choisir un sujet", "Thema wählen", "વિષય પસંદ કરો", "विषय चुनें", "选择主题", "トピックを選択"],
+    "Choose a topic above for an explanation.": ["Elige un tema arriba para ver la explicación.", "Choisissez un sujet ci-dessus.", "Wähle oben ein Thema für eine Erklärung.", "સમજૂતી માટે ઉપર વિષય પસંદ કરો.", "व्याख्या के लिए ऊपर विषय चुनें।", "在上方选择主题以查看解释。", "上のトピックを選ぶと説明が表示されます。"],
+    "Choose a username of 3–40 letters, numbers, dots, underscores or hyphens.": ["Usuario de 3–40 letras, números, puntos, guiones o guiones bajos.", "Identifiant de 3–40 lettres, chiffres, points, tirets ou underscores.", "3–40 Buchstaben, Zahlen, Punkte, Unterstriche oder Bindestriche.", "3–40 અક્ષર, અંક, બિંદુ, અંડરસ્કોર કે હાઇફન.", "3–40 अक्षर, अंक, बिंदु, अंडरस्कोर या हाइफ़न।", "用户名3–40位字母、数字、点、下划线或连字符。", "英数字・点・アンダースコア・ハイフン3～40文字。"],
+    "Choose an analysis and load a working sample. You can edit the sample on the tool page.": ["Elige un análisis, carga un ejemplo y edítalo en su página.", "Choisissez une analyse, chargez un exemple et modifiez-le.", "Analyse wählen, Beispiel laden und auf der Werkzeugseite bearbeiten.", "વિશ્લેષણ પસંદ કરી નમૂનો લોડ કરો; તેને સંપાદિત કરી શકો છો.", "विश्लेषण चुनकर नमूना लोड करें; टूल पेज पर संपादित करें।", "选择分析并加载样例，可在工具页编辑。", "解析を選んでサンプルを読み込み、ツールページで編集できます。"],
+    "Choose coding or template strand.": ["Elige hebra codificante o molde.", "Choisissez brin codant ou matrice.", "Codierstrang oder Matrizenstrang wählen.", "કોડિંગ કે ટેમ્પલેટ સ્ટ્રાન્ડ પસંદ કરો.", "कोडिंग या टेम्पलेट स्ट्रैंड चुनें।", "选择编码链或模板链。", "コード鎖または鋳型鎖を選択。"],
+    "Clear chat": ["Borrar chat", "Effacer le chat", "Chat löschen", "ચેટ સાફ કરો", "चैट साफ़ करें", "清空聊天", "チャットを消去"],
+    "Cluster": ["Grupo", "Groupe", "Cluster", "ક્લસ્ટર", "क्लस्टर", "聚类", "クラスタ"],
+    "Coding strand": ["Hebra codificante", "Brin codant", "Codierstrang", "કોડિંગ સ્ટ્રાન્ડ", "कोडिंग स्ट्रैंड", "编码链", "コード鎖"],
+    "Compare DNA": ["Comparar ADN", "Comparer l’ADN", "DNA vergleichen", "ડીએનએ સરખાવો", "डीएनए की तुलना", "比较DNA", "DNAを比較"],
+    "Compare sequences and perform local or global alignments.": ["Compara secuencias con alineación local o global.", "Comparez les séquences, alignements locaux ou globaux.", "Sequenzen lokal oder global vergleichen.", "સ્થાનિક કે વૈશ્વિક ગોઠવણીથી ક્રમ સરખાવો.", "स्थानीय या वैश्विक संरेखण से अनुक्रम तुलना करें।", "比较序列并进行局部或全局比对。", "配列を比較し、局所・全体アラインメントを実行。"],
+    "Compare two entire sequences.": ["Compara dos secuencias completas.", "Comparez deux séquences entières.", "Zwei vollständige Sequenzen vergleichen.", "બે સંપૂર્ણ ક્રમ સરખાવો.", "दो पूरे अनुक्रमों की तुलना करें।", "比较两个完整序列。", "2つの全配列を比較。"],
+    "Concentration": ["Concentración", "Concentration", "Konzentration", "સાંદ્રતા", "सांद्रता", "浓度", "濃度"],
+    "Condition": ["Condición", "Condition", "Bedingung", "સ્થિતિ", "स्थिति", "条件", "条件"],
+    "Confirm Password": ["Confirmar contraseña", "Confirmer le mot de passe", "Passwort bestätigen", "પાસવર્ડ પુષ્ટિ", "पासवर्ड की पुष्टि", "确认密码", "パスワード確認"],
+    "Contact": ["Contacto", "Contact", "Kontakt", "સંપર્ક", "संपर्क", "联系", "連絡先"],
+    "Contact Us": ["Contáctanos", "Nous contacter", "Kontakt", "અમારો સંપર્ક કરો", "हमसे संपर्क करें", "联系我们", "お問い合わせ"],
+    "Convert coding or template DNA to RNA.": ["Convierte ADN codificante o molde en ARN.", "Convertissez l’ADN codant ou matrice en ARN.", "Codier- oder Matrizen-DNA in RNA umwandeln.", "કોડિંગ કે ટેમ્પલેટ ડીએનએને આરએનએમાં ફેરવો.", "कोडिंग या टेम्पलेट डीएनए को आरएनए में बदलें।", "将编码或模板DNA转为RNA。", "コード鎖または鋳型DNAをRNAに変換。"],
+    "Convert codons into amino acid symbols.": ["Convierte codones en símbolos de aminoácidos.", "Convertissez les codons en symboles d’acides aminés.", "Codons in Aminosäuresymbole übersetzen.", "કોડોનને એમિનો એસિડ ચિહ્નોમાં ફેરવો.", "कोडॉन को अमीनो अम्ल चिह्नों में बदलें।", "将密码子转换为氨基酸符号。", "コドンをアミノ酸記号に変換。"],
+    "Copy the link below and paste it into Instagram or Snapchat if direct sharing is unavailable.": ["Copia el enlace y pégalo en Instagram o Snapchat si no puedes compartir directamente.", "Copiez le lien dans Instagram ou Snapchat si le partage direct est indisponible.", "Link kopieren und in Instagram oder Snapchat einfügen, falls nötig.", "સીધું શેર ન થાય તો લિંક કૉપી કરીને Instagram કે Snapchatમાં પેસ્ટ કરો.", "सीधा शेयर न हो तो लिंक कॉपी कर Instagram या Snapchat में पेस्ट करें।", "若无法直接分享，复制链接粘贴到Instagram或Snapchat。", "直接共有できない場合はリンクをコピーしInstagramまたはSnapchatに貼り付け。"],
+    "Count": ["Recuento", "Nombre", "Anzahl", "ગણતરી", "गिनती", "计数", "カウント"],
+    "Count mismatched positions in equal-length sequences.": ["Cuenta diferencias en secuencias de igual longitud.", "Comptez les positions différentes de séquences de même longueur.", "Abweichende Positionen gleich langer Sequenzen zählen.", "સમાન લંબાઈના ક્રમોમાં તફાવત ગણો.", "समान लंबाई के अनुक्रमों में भिन्न स्थान गिनें।", "统计等长序列的不同位置。", "同じ長さの配列の不一致位置を数える。"],
+    "Count nucleotides, evaluate GC content and find k-mers.": ["Cuenta nucleótidos, GC y k-mers.", "Comptez les nucléotides, le GC et les k-mers.", "Nukleotide, GC-Gehalt und k-mere analysieren.", "ન્યુક્લિયોટાઇડ, GC અને k-mer ગણો.", "न्यूक्लियोटाइड, GC और k-mer गिनें।", "统计核苷酸、GC含量和k-mer。", "ヌクレオチド、GC含量、k-merを解析。"],
+    "Count overlapping windows of k bases.": ["Cuenta ventanas superpuestas de k bases.", "Comptez les fenêtres chevauchantes de k bases.", "Überlappende Fenster mit k Basen zählen.", "k બેઝના ઓવરલેપ થતા ભાગ ગણો.", "k क्षार की अतिव्यापी खिड़कियाँ गिनें।", "统计重叠的k碱基窗口。", "重複するk塩基窓を数える。"],
+    "Count the four DNA bases.": ["Cuenta las cuatro bases del ADN.", "Comptez les quatre bases de l’ADN.", "Vier DNA-Basen zählen.", "ડીએનએના ચાર બેઝ ગણો.", "डीएनए के चार क्षार गिनें।", "统计四种DNA碱基。", "DNAの4塩基を数える。"],
+    "Create an account": ["Crear cuenta", "Créer un compte", "Konto erstellen", "ખાતું બનાવો", "खाता बनाएँ", "创建账户", "アカウント作成"],
+    "Creates a local demo account; no email verification is sent.": ["Cuenta de demostración local, sin correo de verificación.", "Compte de démonstration local, aucune vérification par mail.", "Lokales Demokonto ohne E-Mail-Bestätigung.", "સ્થાનિક ડેમો ખાતું; ઇમેઇલ ચકાસણી નહીં.", "स्थानीय डेमो खाता; ईमेल सत्यापन नहीं।", "创建本地演示账户，不发送验证邮件。", "ローカルデモアカウント。確認メールなし。"],
+    "DNA Sequence Base Composition": ["Composición de bases de ADN", "Composition des bases d’ADN", "DNA-Basenzusammensetzung", "ડીએનએ બેઝ રચના", "डीएनए क्षार संरचना", "DNA碱基组成", "DNA塩基組成"],
+    "DNA Tools": ["Herramientas de ADN", "Outils ADN", "DNA-Werkzeuge", "ડીએનએ સાધનો", "डीएनए उपकरण", "DNA工具", "DNAツール"],
+    "Decay time constant (minutes)": ["Constante de decaimiento (min)", "Constante de décroissance (min)", "Abklingzeitkonstante (Minuten)", "ક્ષય સમય સ્થિરાંક (મિનિટ)", "क्षय समय स्थिरांक (मिनट)", "衰减时间常数（分钟）", "減衰時定数（分）"],
+    "Demo passwords are salted and hashed; local storage uses parameterized queries.": ["Contraseñas con salt y hash; consultas parametrizadas.", "Mots de passe salés et hachés ; requêtes paramétrées.", "Passwörter gesalzen und gehasht; parametrisierte Abfragen.", "ડેમો પાસવર્ડ સોલ્ટ અને હેશ; પેરામીટરાઇઝ્ડ ક્વેરી.", "डेमो पासवर्ड सॉल्ट और हैश; पैरामीटरयुक्त क्वेरी।", "演示密码加盐哈希，本地存储使用参数化查询。", "デモパスワードはソルト付きハッシュ、パラメータ化クエリを使用。"],
+    "Download bioinformatics guide": ["Descargar guía de bioinformática", "Télécharger le guide de bioinformatique", "Bioinformatik-Leitfaden herunterladen", "બાયોઇન્ફોર્મેટિક્સ માર્ગદર્શિકા ડાઉનલોડ", "जैवसूचना विज्ञान मार्गदर्शिका डाउनलोड", "下载生物信息学指南", "バイオ情報ガイドをダウンロード"],
+    "Download guide": ["Descargar guía", "Télécharger le guide", "Leitfaden herunterladen", "માર્ગદર્શિકા ડાઉનલોડ", "मार्गदर्शिका डाउनलोड", "下载指南", "ガイドをダウンロード"],
+    "Download k-mer counts": ["Descargar recuentos k-mer", "Télécharger les comptages k-mer", "K-mer-Zählungen herunterladen", "k-mer ગણતરી ડાઉનલોડ", "k-mer गिनती डाउनलोड", "下载k-mer计数", "k-merカウントをダウンロード"],
+    "Download the bioinformatics quick-reference guide.": ["Descarga la guía rápida.", "Téléchargez l’aide-mémoire.", "Kurzübersicht herunterladen.", "ઝડપી માર્ગદર્શિકા ડાઉનલોડ કરો.", "त्वरित संदर्भ डाउनलोड करें।", "下载快速参考指南。", "クイックガイドをダウンロード。"],
+    "Downloadable Content": ["Contenido descargable", "Contenu téléchargeable", "Downloads", "ડાઉનલોડ સામગ્રી", "डाउनलोड सामग्री", "下载内容", "ダウンロードコンテンツ"],
+    "Email Address": ["Correo electrónico", "Adresse e-mail", "E-Mail-Adresse", "ઇમેઇલ સરનામું", "ईमेल पता", "电子邮箱", "メールアドレス"],
+    "Enable Grayscale Mode": ["Activar escala de grises", "Activer les niveaux de gris", "Graustufen aktivieren", "ગ્રેસ્કેલ ચાલુ કરો", "ग्रेस्केल चालू करें", "启用灰度", "グレースケールを有効化"],
+    "Enable High Contrast Mode": ["Activar alto contraste", "Activer le contraste élevé", "Hohen Kontrast aktivieren", "ઉચ્ચ કોન્ટ્રાસ્ટ ચાલુ કરો", "उच्च कंट्रास्ट चालू करें", "启用高对比度", "高コントラストを有効化"],
+    "Enable Larger Text": ["Aumentar el texto", "Agrandir le texte", "Größeren Text aktivieren", "મોટું લખાણ ચાલુ કરો", "बड़ा पाठ चालू करें", "放大文字", "文字を拡大"],
+    "Enter DNA Sequence": ["Introduce secuencia de ADN", "Entrez une séquence ADN", "DNA-Sequenz eingeben", "ડીએનએ ક્રમ દાખલ કરો", "डीएनए अनुक्रम दर्ज करें", "输入DNA序列", "DNA配列を入力"],
+    "Enter a DNA or RNA sequence:": ["Introduce ADN o ARN:", "Entrez une séquence ADN ou ARN :", "DNA- oder RNA-Sequenz eingeben:", "ડીએનએ કે આરએનએ ક્રમ દાખલ કરો:", "डीएनए या आरएनए अनुक्रम दर्ज करें:", "输入DNA或RNA序列：", "DNAまたはRNA配列を入力："],
+    "Enter a DNA sequence (5′→3′):": ["Introduce ADN (5′→3′):", "Entrez l’ADN (5′→3′) :", "DNA-Sequenz (5′→3′) eingeben:", "ડીએનએ ક્રમ (5′→3′) દાખલ કરો:", "डीएनए अनुक्रम (5′→3′) दर्ज करें:", "输入DNA序列（5′→3′）：", "DNA配列（5′→3′）を入力："],
+    "Enter a DNA sequence:": ["Introduce una secuencia de ADN:", "Entrez une séquence ADN :", "DNA-Sequenz eingeben:", "ડીએનએ ક્રમ દાખલ કરો:", "डीएनए अनुक्रम दर्ज करें:", "输入DNA序列：", "DNA配列を入力："],
+    "Enter a nonempty sequence.": ["Introduce una secuencia no vacía.", "Entrez une séquence non vide.", "Nichtleere Sequenz eingeben.", "ખાલી ન હોય એવો ક્રમ દાખલ કરો.", "गैर-खाली अनुक्रम दर्ज करें।", "请输入非空序列。", "空でない配列を入力してください。"],
+    "Enter another DNA sequence:": ["Introduce otra secuencia de ADN:", "Entrez une autre séquence ADN :", "Weitere DNA-Sequenz eingeben:", "બીજો ડીએનએ ક્રમ દાખલ કરો:", "दूसरा डीएनए अनुक्रम दर्ज करें:", "输入另一个DNA序列：", "別のDNA配列を入力："],
+    "Enter coding DNA or RNA in the 5′→3′ direction. * denotes a stop codon. Translation is a frame-wise codon display, not protein prediction.": ["ADN codificante o ARN 5′→3′; * es parada. Codones por marco, no predicción de proteínas.", "ADN codant ou ARN 5′→3′ ; * = arrêt. Affichage par cadre, pas de prédiction protéique.", "Codierende DNA/RNA 5′→3′; * = Stopp. Codonanzeige je Leserahmen, keine Proteinvorhersage.", "કોડિંગ DNA/RNA 5′→3′; * સ્ટોપ કોડોન. ફ્રેમના કોડોન, પ્રોટીન આગાહી નહીં.", "कोडिंग DNA/RNA 5′→3′; * स्टॉप कोडॉन। फ्रेम के कोडॉन, प्रोटीन भविष्यवाणी नहीं।", "输入5′→3′编码DNA或RNA；*表示终止密码子。按阅读框显示，非蛋白质预测。", "5′→3′コードDNA/RNAを入力。*は終止コドン。読み枠ごとの表示でタンパク質予測ではありません。"],
+    "Enter feedback before submitting.": ["Escribe comentarios antes de enviar.", "Saisissez un commentaire avant l’envoi.", "Vor dem Absenden Feedback eingeben.", "મોકલતાં પહેલાં પ્રતિસાદ લખો.", "भेजने से पहले प्रतिक्रिया लिखें।", "提交前请输入反馈。", "送信前にフィードバックを入力。"],
+    "Enter the value of k:": ["Introduce el valor de k:", "Entrez la valeur de k :", "Wert für k eingeben:", "k નું મૂલ્ય દાખલ કરો:", "k का मान दर्ज करें:", "输入k值：", "kの値を入力："],
+    "Enter your email": ["Introduce tu correo", "Entrez votre e-mail", "E-Mail eingeben", "તમારો ઇમેઇલ દાખલ કરો", "अपना ईमेल दर्ज करें", "输入邮箱", "メールを入力"],
+    "Enter your name and a valid email address.": ["Introduce tu nombre y correo válido.", "Entrez votre nom et un e-mail valide.", "Name und gültige E-Mail eingeben.", "નામ અને માન્ય ઇમેઇલ દાખલ કરો.", "नाम और मान्य ईमेल दर्ज करें।", "输入姓名和有效邮箱。", "名前と有効なメールを入力。"],
+    "Estimate symmetric text-block similarity.": ["Estima similitud simétrica de bloques.", "Estimez la similarité symétrique des blocs.", "Symmetrische Blockähnlichkeit schätzen.", "સમમિત લખાણ બ્લોક સમાનતા ગણો.", "सममित पाठ-ब्लॉक समानता आँकें।", "估计对称文本块相似度。", "対称な文字ブロック類似度を推定。"],
+    "Example applications: comparing DNA fragments, counting k-mers, and exploring nucleotide composition.": ["Ejemplos: comparar ADN, contar k-mers y explorar composición.", "Exemples : comparer l’ADN, compter les k-mers et étudier la composition.", "Beispiele: DNA vergleichen, k-mere und Basen analysieren.", "ઉદાહરણ: ડીએનએ સરખામણી, k-mer અને બેઝ રચના.", "उदाहरण: डीएनए तुलना, k-mer और क्षार संरचना।", "示例：比较DNA片段、统计k-mer和核苷酸组成。", "例：DNA断片の比較、k-mer計数、塩基組成解析。"],
+    "Explain topic": ["Explicar tema", "Expliquer le sujet", "Thema erklären", "વિષય સમજાવો", "विषय समझाएँ", "解释主题", "トピックを説明"],
+    "Explore biology": ["Explorar biología", "Explorer la biologie", "Biologie erkunden", "જીવવિજ્ઞાન શોધો", "जीवविज्ञान का अन्वेषण", "探索生物学", "生物学を探索"],
+    "Explore the interactive examples": ["Explorar ejemplos interactivos", "Explorer les exemples interactifs", "Interaktive Beispiele erkunden", "ઇન્ટરેક્ટિવ ઉદાહરણો જુઓ", "इंटरैक्टिव उदाहरण देखें", "探索交互示例", "対話型の例を見る"],
+    "Explore the tools below. Open an analysis with a sample input or read the quick-reference guide.": ["Explora las herramientas con ejemplos o consulta la guía rápida.", "Explorez les outils avec un exemple ou l’aide-mémoire.", "Werkzeuge mit Beispielen erkunden oder Kurzübersicht lesen.", "નીચે સાધન નમૂના સાથે ખોલો કે માર્ગદર્શિકા વાંચો.", "नीचे नमूने से उपकरण खोलें या संदर्भ पढ़ें।", "探索下方工具、加载示例或阅读快速指南。", "下のツールでサンプルを開くかガイドを読む。"],
+    "Expression Across Conditions": ["Expresión por condición", "Expression selon la condition", "Expression nach Bedingung", "સ્થિતિ પ્રમાણે અભિવ્યક્તિ", "स्थिति अनुसार अभिव्यक्ति", "不同条件的表达", "条件ごとの発現"],
+    "FAQs": ["Preguntas frecuentes", "FAQ", "Häufige Fragen", "વારંવાર પૂછાતા પ્રશ્નો", "अक्सर पूछे जाने वाले प्रश्न", "常见问题", "よくある質問"],
+    "FAQs Page": ["Preguntas frecuentes", "FAQ", "Häufige Fragen", "વારંવાર પૂછાતા પ્રશ્નો", "अक्सर पूछे जाने वाले प्रश्न", "常见问题", "よくある質問"],
+    "Facebook": ["Facebook", "Facebook", "Facebook", "Facebook", "Facebook", "Facebook", "Facebook"],
+    "Feedback": ["Comentarios", "Commentaires", "Feedback", "પ્રતિસાદ", "प्रतिक्रिया", "反馈", "フィードバック"],
+    "Feedback is stored locally; do not include sensitive information.": ["Comentarios guardados localmente; no incluyas datos sensibles.", "Commentaires stockés localement ; évitez les données sensibles.", "Feedback lokal gespeichert; keine sensiblen Daten.", "પ્રતિસાદ સ્થાનિક; સંવેદનશીલ માહિતી ન આપો.", "प्रतिक्रिया स्थानीय रूप से संग्रहित; संवेदनशील डेटा न दें।", "反馈本地保存，请勿输入敏感信息。", "フィードバックはローカル保存。機密情報は入力しないでください。"],
+    "Find the highest-scoring matching region.": ["Encuentra la región con mejor puntuación.", "Trouvez la région au meilleur score.", "Region mit höchster Punktzahl finden.", "સૌથી વધુ સ્કોરવાળો મેળ ખાતો ભાગ શોધો.", "सबसे अधिक स्कोर वाला मेल क्षेत्र खोजें।", "查找最高得分的匹配区域。", "最高スコアの一致領域を探す。"],
+    "Find the percentage of G and C bases.": ["Calcula el porcentaje de G y C.", "Calculez le pourcentage de G et C.", "Anteil von G und C bestimmen.", "G અને C બેઝની ટકાવારી શોધો.", "G और C क्षार का प्रतिशत निकालें।", "计算G和C碱基百分比。", "GとC塩基の割合を求める。"],
+    "Frame": ["Marco", "Cadre", "Leserahmen", "ફ્રેમ", "फ्रेम", "阅读框", "読み枠"],
+    "Free Resource": ["Recurso gratuito", "Ressource gratuite", "Kostenlose Ressource", "મફત સાધન", "मुफ़्त संसाधन", "免费资源", "無料リソース"],
+    "Frequently asked questions illustration": ["Preguntas frecuentes — Ilustración", "FAQ — Illustration", "Häufige Fragen — Abbildung", "વારંવાર પૂછાતા પ્રશ્નો — ચિત્ર", "अक्सर पूछे जाने वाले प्रश्न — चित्र", "常见问题 — 示意图", "よくある質問 — 図"],
+    "Full Name": ["Nombre completo", "Nom complet", "Vollständiger Name", "પૂરું નામ", "पूरा नाम", "全名", "氏名"],
+    "GC Content": ["Contenido GC", "Teneur en GC", "GC-Gehalt", "GC સામગ્રી", "GC सामग्री", "GC含量", "GC含量"],
+    "GC content illustration": ["Contenido GC — Ilustración", "Teneur en GC — Illustration", "GC-Gehalt — Abbildung", "GC સામગ્રી — ચિત્ર", "GC सामग्री — चित्र", "GC含量 — 示意图", "GC含量 — 図"],
+    "Gene": ["Gen", "Gène", "Gen", "જીન", "जीन", "基因", "遺伝子"],
+    "Gene Expression Color-Coded Table": ["Tabla coloreada de expresión génica", "Tableau coloré de l’expression génique", "Farbige Genexpressionstabelle", "જીન અભિવ્યક્તિ રંગીન કોષ્ટક", "जीन अभिव्यक्ति रंगीन तालिका", "基因表达颜色表", "遺伝子発現色分け表"],
+    "Gene Expression Data": ["Datos de expresión génica", "Données d’expression génique", "Genexpressionsdaten", "જીન અભિવ્યક્તિ ડેટા", "जीन अभिव्यक्ति डेटा", "基因表达数据", "遺伝子発現データ"],
+    "Gene Expression Visualization": ["Visualización de expresión génica", "Visualisation de l’expression génique", "Genexpressionsvisualisierung", "જીન અભિવ્યક્તિ દૃશ્ય", "जीन अभिव्यक्ति दृश्यांकन", "基因表达可视化", "遺伝子発現の可視化"],
+    "Gene Finding": ["Búsqueda de genes", "Recherche de gènes", "Gensuche", "જીન શોધ", "जीन खोज", "基因查找", "遺伝子探索"],
+    "Gene finding illustration": ["Búsqueda de genes — Ilustración", "Recherche de gènes — Illustration", "Gensuche — Abbildung", "જીન શોધ — ચિત્ર", "जीन खोज — चित्र", "基因查找 — 示意图", "遺伝子探索 — 図"],
+    "Get Started": ["Empezar", "Commencer", "Loslegen", "શરૂ કરો", "शुरू करें", "开始使用", "始める"],
+    "Global Alignment": ["Alineación global", "Alignement global", "Globales Alignment", "વૈશ્વિક ગોઠવણી", "वैश्विक संरेखण", "全局比对", "全体アラインメント"],
+    "Global Sequence Alignment": ["Alineación global", "Alignement global", "Globales Alignment", "વૈશ્વિક ગોઠવણી", "वैश्विक संरेखण", "全局比对", "全体アラインメント"],
+    "Global alignment illustration": ["Alineación global — Ilustración", "Alignement global — Illustration", "Globales Alignment — Abbildung", "વૈશ્વિક ગોઠવણી — ચિત્ર", "वैश्विक संरेखण — चित्र", "全局比对 — 示意图", "全体アラインメント — 図"],
+    "Hamming Distance": ["Distancia de Hamming", "Distance de Hamming", "Hamming-Distanz", "હેમિંગ અંતર", "हैमिंग दूरी", "汉明距离", "ハミング距離"],
+    "Hamming distance illustration": ["Distancia de Hamming — Ilustración", "Distance de Hamming — Illustration", "Hamming-Distanz — Abbildung", "હેમિંગ અંતર — ચિત્ર", "हैमिंग दूरी — चित्र", "汉明距离 — 示意图", "ハミング距離 — 図"],
+    "Heuristic matching-block similarity, averaged in both directions. It is not percent sequence identity; use Global or Local Alignment for scored biological alignments.": ["Similitud heurística simétrica; no identidad porcentual. Usa alineación global o local para puntuaciones biológicas.", "Similarité heuristique symétrique, pas un pourcentage d’identité. Utilisez les alignements global/local pour un score biologique.", "Symmetrische heuristische Ähnlichkeit, keine Prozentidentität. Für biologische Scores globales/lokales Alignment nutzen.", "સમમિત હ્યુરિસ્ટિક સમાનતા; ઓળખ ટકા નહીં. જૈવિક સ્કોર માટે વૈશ્વિક/સ્થાનિક ગોઠવણી.", "सममित अनुमानित समानता, प्रतिशत पहचान नहीं। जैविक स्कोर के लिए वैश्विक/स्थानीय संरेखण।", "双向平均启发式块相似度，并非序列一致率。生物学评分请用全局或局部比对。", "双方向平均のヒューリスティック類似度であり一致率ではありません。生物学的スコアは全体・局所アラインメントを使用。"],
+    "Home": ["Inicio", "Accueil", "Startseite", "હોમ", "होम", "首页", "ホーム"],
+    "Illustration": ["Ilustración", "Illustration", "Abbildung", "ચિત્ર", "चित्र", "示意图", "図"],
+    "Illustrative bioinformatics research workflow": ["Flujo ilustrativo de investigación bioinformática", "Flux de recherche bioinformatique illustratif", "Beispielhafter Bioinformatik-Forschungsablauf", "બાયોઇન્ફોર્મેટિક્સ સંશોધન પ્રક્રિયા ચિત્ર", "जैवसूचना विज्ञान शोध कार्यप्रवाह चित्र", "生物信息学研究流程示意", "バイオ情報研究ワークフロー例"],
+    "Illustrative sample certificate — not a credential held by this app": ["Certificado ilustrativo, no obtenido por esta app", "Exemple de certificat, non détenu par cette application", "Musterzertifikat, kein Nachweis dieser App", "નમૂના પ્રમાણપત્ર, આ એપનું પ્રમાણપત્ર નહીં", "नमूना प्रमाणपत्र, इस ऐप का प्रमाणपत्र नहीं", "证书示例，非本应用取得的资质", "証明書の例。本アプリの認証ではありません。"],
+    "Initial Protein Concentration": ["Concentración inicial de proteína", "Concentration initiale de protéine", "Anfängliche Proteinkonzentration", "પ્રારંભિક પ્રોટીન સાંદ્રતા", "प्रारंभिक प्रोटीन सांद्रता", "初始蛋白质浓度", "初期タンパク質濃度"],
+    "Input strand (written 5′→3′)": ["Hebra de entrada (5′→3′)", "Brin d’entrée (5′→3′)", "Eingabestrang (5′→3′)", "ઇનપુટ સ્ટ્રાન્ડ (5′→3′)", "इनपुट स्ट्रैंड (5′→3′)", "输入链（5′→3′）", "入力鎖（5′→3′）"],
+    "Inspect candidate ORF": ["Inspeccionar ORF candidato", "Examiner l’ORF candidat", "Kandidaten-ORF ansehen", "સંભવિત ORF તપાસો", "संभावित ORF देखें", "检查候选ORF", "候補ORFを確認"],
+    "Instagram": ["Instagram", "Instagram", "Instagram", "Instagram", "Instagram", "Instagram", "Instagram"],
+    "Interactive Page": ["Página interactiva", "Page interactive", "Interaktive Seite", "ઇન્ટરેક્ટિવ પૃષ્ઠ", "इंटरैक्टिव पृष्ठ", "交互页面", "対話型ページ"],
+    "Invalid sequence. Use only the allowed bases; no FASTA headers.": ["Secuencia inválida; solo bases permitidas, sin encabezados FASTA.", "Séquence invalide ; bases autorisées uniquement, sans en-tête FASTA.", "Ungültige Sequenz; nur erlaubte Basen, keine FASTA-Header.", "અમાન્ય ક્રમ; માન્ય બેઝ જ, FASTA હેડર નહીં.", "अमान्य अनुक्रम; केवल अनुमत क्षार, FASTA हेडर नहीं।", "序列无效；仅允许指定碱基，不允许FASTA标题。", "無効な配列。許可塩基のみ、FASTAヘッダー不可。"],
+    "Invalid username or password.": ["Usuario o contraseña incorrectos.", "Identifiant ou mot de passe incorrect.", "Benutzername oder Passwort ungültig.", "અમાન્ય નામ કે પાસવર્ડ.", "अमान्य उपयोगकर्ता नाम या पासवर्ड।", "用户名或密码无效。", "ユーザー名またはパスワードが無効。"],
+    "K-mer": ["K-mer", "K-mer", "K-mer", "K-mer", "K-mer", "K-mer", "K-mer"],
+    "K-mer Analysis": ["Análisis k-mer", "Analyse k-mer", "K-mer-Analyse", "k-mer વિશ્લેષણ", "k-mer विश्लेषण", "k-mer分析", "k-mer解析"],
+    "K-mer analysis illustration": ["Análisis k-mer — Ilustración", "Analyse k-mer — Illustration", "K-mer-Analyse — Abbildung", "k-mer વિશ્લેષણ — ચિત્ર", "k-mer विश्लेषण — चित्र", "k-mer分析 — 示意图", "k-mer解析 — 図"],
+    "Lead Magnet": ["Recurso gratuito", "Ressource gratuite", "Kostenlose Ressource", "મફત સાધન", "मुफ़्त संसाधन", "免费资源", "無料リソース"],
+    "Learn More": ["Más información", "En savoir plus", "Mehr erfahren", "વધુ જાણો", "अधिक जानें", "了解更多", "詳細を学ぶ"],
+    "Length (nt)": ["Longitud (nt)", "Longueur (nt)", "Länge (nt)", "લંબાઈ (nt)", "लंबाई (nt)", "长度（nt）", "長さ（nt）"],
+    "LinkedIn": ["LinkedIn", "LinkedIn", "LinkedIn", "LinkedIn", "LinkedIn", "LinkedIn", "LinkedIn"],
+    "Local Alignment": ["Alineación local", "Alignement local", "Lokales Alignment", "સ્થાનિક ગોઠવણી", "स्थानीय संरेखण", "局部比对", "局所アラインメント"],
+    "Local Sequence Alignment": ["Alineación local", "Alignement local", "Lokales Alignment", "સ્થાનિક ગોઠવણી", "स्थानीय संरेखण", "局部比对", "局所アラインメント"],
+    "Local account database is unavailable.": ["Base de datos local no disponible.", "Base de données locale indisponible.", "Lokale Kontodatenbank nicht verfügbar.", "સ્થાનિક ખાતા ડેટાબેઝ ઉપલબ્ધ નથી.", "स्थानीय खाता डेटाबेस उपलब्ध नहीं।", "本地账户数据库不可用。", "ローカルアカウントDBが利用できません。"],
+    "Local alignment illustration": ["Alineación local — Ilustración", "Alignement local — Illustration", "Lokales Alignment — Abbildung", "સ્થાનિક ગોઠવણી — ચિત્ર", "स्थानीय संरेखण — चित्र", "局部比对 — 示意图", "局所アラインメント — 図"],
+    "Local demo accounts. Do not reuse a real account password.": ["Cuentas de demostración; no reutilices contraseñas reales.", "Comptes démo locaux ; ne réutilisez pas un vrai mot de passe.", "Lokale Demokonten; keine echten Passwörter wiederverwenden.", "સ્થાનિક ડેમો ખાતાં; વાસ્તવિક પાસવર્ડ ફરી ન વાપરો.", "स्थानीय डेमो खाते; असली पासवर्ड पुनः उपयोग न करें।", "本地演示账户，请勿重复使用真实密码。", "ローカルデモ用。実際のパスワードを使い回さないでください。"],
+    "Locate candidate open reading frames, not confirmed genes.": ["Localiza marcos abiertos candidatos, no genes confirmados.", "Repérez des cadres ouverts candidats, pas des gènes confirmés.", "Kandidaten-ORFs finden, keine bestätigten Gene.", "સંભવિત ORF શોધો, પુષ્ટિ જીન નહીં.", "संभावित ORF खोजें, पुष्टि किए जीन नहीं।", "定位候选开放阅读框，而非确认基因。", "候補ORFを検出。確定遺伝子ではありません。"],
+    "Log out": ["Cerrar sesión", "Se déconnecter", "Abmelden", "લોગ આઉટ", "लॉग आउट", "退出登录", "ログアウト"],
+    "Login": ["Iniciar sesión", "Connexion", "Anmelden", "લોગ ઇન", "लॉग इन", "登录", "ログイン"],
+    "Match +2, mismatch −1, gap open −2, gap extension −0.5. Shows one optimal alignment. Limit: 2,000 bases per input.": ["Coincidencia +2, diferencia −1, apertura −2, extensión −0.5. Una alineación óptima. Límite: 2000 bases.", "Match +2, différence −1, ouverture −2, extension −0,5. Un alignement optimal. Limite 2000 bases.", "Match +2, Mismatch −1, Lücke öffnen −2, verlängern −0,5. Ein Optimum; max. 2000 Basen.", "મેળ +2, તફાવત −1, ગેપ −2, વિસ્તરણ −0.5. એક શ્રેષ્ઠ ગોઠવણી; 2000 બેઝ મર્યાદા.", "मेल +2, बेमेल −1, गैप खोलना −2, विस्तार −0.5। एक सर्वोत्तम संरेखण; 2000 क्षार सीमा।", "匹配+2，不匹配−1，开缺口−2，延伸−0.5。显示一个最优比对，每条最多2000碱基。", "一致+2、不一致−1、ギャップ開始−2、延長−0.5。最適解1件、各2000塩基まで。"],
+    "Message saved locally.": ["Mensaje guardado localmente.", "Message enregistré localement.", "Nachricht lokal gespeichert.", "સંદેશ સ્થાનિક સેવ થયો.", "संदेश स्थानीय रूप से सहेजा गया।", "消息已本地保存。", "メッセージをローカル保存しました。"],
+    "Messages are saved in the local app database. No email is sent.": ["Mensajes guardados localmente; no se envía correo.", "Messages enregistrés localement ; aucun e-mail envoyé.", "Nachrichten lokal gespeichert, keine E-Mail gesendet.", "સંદેશ સ્થાનિક ડેટાબેઝમાં; ઇમેઇલ મોકલાતો નથી.", "संदेश स्थानीय डेटाबेस में; ईमेल नहीं भेजा जाता।", "消息本地保存，不发送邮件。", "ローカルDBに保存し、メールは送信しません。"],
+    "Molecular Diffusion Simulation (Random Walk)": ["Simulación de difusión molecular (paseo aleatorio)", "Simulation de diffusion moléculaire (marche aléatoire)", "Molekulare Diffusion (Zufallsbewegung)", "અણુ પ્રસરણ સિમ્યુલેશન (રેન્ડમ વૉક)", "आणविक प्रसार सिमुलेशन (रैंडम वॉक)", "分子扩散模拟（随机游走）", "分子拡散シミュレーション（ランダムウォーク）"],
+    "Newsletter": ["Boletín", "Newsletter", "Newsletter", "સમાચારપત્ર", "न्यूज़लेटर", "通讯", "ニュースレター"],
+    "Newsletter Signup": ["Suscripción al boletín", "Inscription à la newsletter", "Newsletter abonnieren", "સમાચારપત્ર નોંધણી", "न्यूज़लेटर सदस्यता", "订阅通讯", "ニュースレター登録"],
+    "Newsletter preference saved locally.": ["Suscripción guardada localmente.", "Préférence enregistrée localement.", "Newsletter-Einstellung lokal gespeichert.", "સમાચારપત્ર પસંદગી સ્થાનિક સેવ થઈ.", "न्यूज़लेटर पसंद स्थानीय रूप से सहेजी गई।", "订阅偏好已本地保存。", "購読設定をローカル保存しました。"],
+    "No certifications or partnerships have been verified for this educational project.": ["No hay certificaciones ni alianzas verificadas.", "Aucune certification ni aucun partenariat vérifié.", "Keine verifizierten Zertifizierungen oder Partnerschaften.", "કોઈ ચકાસેલ પ્રમાણપત્ર કે ભાગીદારી નથી.", "कोई सत्यापित प्रमाणपत्र या साझेदारी नहीं।", "本项目无已验证认证或合作。", "本プロジェクトに確認済みの認証・提携はありません。"],
+    "No complete ATG-to-stop open reading frames were found.": ["No se encontraron marcos ATG a parada completos.", "Aucun cadre complet ATG jusqu’au stop trouvé.", "Keine vollständigen ATG-bis-Stopp-ORFs gefunden.", "સંપૂર્ણ ATG થી સ્ટોપ ORF મળ્યો નહીં.", "पूर्ण ATG से स्टॉप ORF नहीं मिला।", "未找到完整ATG至终止密码子的开放阅读框。", "完全なATGから終止までのORFがありません。"],
+    "No matching pages.": ["No hay páginas coincidentes.", "Aucune page correspondante.", "Keine passenden Seiten.", "મેળ ખાતા પૃષ્ઠ નથી.", "कोई मेल खाता पृष्ठ नहीं।", "无匹配页面。", "一致するページがありません。"],
+    "No positive-scoring local alignment was found.": ["No hay alineación local con puntuación positiva.", "Aucun alignement local de score positif.", "Kein lokales Alignment mit positivem Score.", "ધન સ્કોરવાળી સ્થાનિક ગોઠવણી નથી.", "धनात्मक स्कोर वाला स्थानीय संरेखण नहीं।", "未找到正得分的局部比对。", "正スコアの局所アラインメントなし。"],
+    "No subscription found for that email.": ["No hay suscripción con ese correo.", "Aucun abonnement pour cet e-mail.", "Kein Abonnement für diese E-Mail.", "આ ઇમેઇલ માટે સબ્સ્ક્રિપ્શન નથી.", "इस ईमेल की सदस्यता नहीं मिली।", "该邮箱无订阅记录。", "そのメールの購読がありません。"],
+    "No verified user testimonials or published case studies have been supplied.": ["No se han proporcionado testimonios verificados ni estudios publicados.", "Aucun témoignage vérifié ni étude publiée fourni.", "Keine verifizierten Bewertungen oder publizierten Fallstudien.", "ચકાસેલ પ્રશંસાપત્ર કે પ્રકાશિત કેસ સ્ટડી નથી.", "सत्यापित प्रशंसापत्र या प्रकाशित केस स्टडी नहीं।", "未提供经核实的评价或发表案例。", "確認済みの利用者の声や公表事例はありません。"],
+    "Nucleotide Count": ["Recuento de nucleótidos", "Comptage des nucléotides", "Nukleotidzählung", "ન્યુક્લિયોટાઇડ ગણતરી", "न्यूक्लियोटाइड गिनती", "核苷酸计数", "ヌクレオチド計数"],
+    "Nucleotide count illustration": ["Recuento de nucleótidos — Ilustración", "Comptage des nucléotides — Illustration", "Nukleotidzählung — Abbildung", "ન્યુક્લિયોટાઇડ ગણતરી — ચિત્ર", "न्यूक्लियोटाइड गिनती — चित्र", "核苷酸计数 — 示意图", "ヌクレオチド計数 — 図"],
+    "Number of Conditions": ["Número de condiciones", "Nombre de conditions", "Anzahl Bedingungen", "સ્થિતિઓની સંખ્યા", "स्थितियों की संख्या", "条件数", "条件数"],
+    "Number of Genes": ["Número de genes", "Nombre de gènes", "Anzahl Gene", "જીનની સંખ્યા", "जीन की संख्या", "基因数", "遺伝子数"],
+    "Number of clusters": ["Número de grupos", "Nombre de groupes", "Anzahl Cluster", "ક્લસ્ટરની સંખ્યા", "क्लस्टर की संख्या", "聚类数", "クラスタ数"],
+    "Number of steps": ["Número de pasos", "Nombre de pas", "Anzahl Schritte", "પગલાંની સંખ્યા", "चरणों की संख्या", "步数", "ステップ数"],
+    "Open Snapchat Web": ["Abrir Snapchat Web", "Ouvrir Snapchat Web", "Snapchat Web öffnen", "Snapchat Web ખોલો", "Snapchat Web खोलें", "打开Snapchat网页版", "Snapchat Webを開く"],
+    "Page not found.": ["Página no encontrada.", "Page introuvable.", "Seite nicht gefunden.", "પૃષ્ઠ મળ્યું નહીં.", "पृष्ठ नहीं मिला।", "页面未找到。", "ページが見つかりません。"],
+    "Password": ["Contraseña", "Mot de passe", "Passwort", "પાસવર્ડ", "पासवर्ड", "密码", "パスワード"],
+    "Passwords do not match.": ["Las contraseñas no coinciden.", "Les mots de passe ne correspondent pas.", "Passwörter stimmen nicht überein.", "પાસવર્ડ મેળ ખાતા નથી.", "पासवर्ड मेल नहीं खाते।", "密码不一致。", "パスワードが一致しません。"],
+    "Please enter a valid email address.": ["Introduce un correo válido.", "Entrez un e-mail valide.", "Gültige E-Mail eingeben.", "માન્ય ઇમેઇલ દાખલ કરો.", "मान्य ईमेल दर्ज करें।", "请输入有效邮箱。", "有効なメールを入力してください。"],
+    "Privacy": ["Privacidad", "Confidentialité", "Datenschutz", "ગોપનીયતા", "गोपनीयता", "隐私", "プライバシー"],
+    "Privacy Policy": ["Política de privacidad", "Politique de confidentialité", "Datenschutzerklärung", "ગોપનીયતા નીતિ", "गोपनीयता नीति", "隐私政策", "プライバシーポリシー"],
+    "Privacy illustration": ["Privacidad — Ilustración", "Confidentialité — Illustration", "Datenschutz — Abbildung", "ગોપનીયતા — ચિત્ર", "गोपनीयता — चित्र", "隐私 — 示意图", "プライバシー — 図"],
+    "Protein Concentration Over Time": ["Concentración de proteína en el tiempo", "Concentration protéique au fil du temps", "Proteinkonzentration im Zeitverlauf", "સમય સાથે પ્રોટીન સાંદ્રતા", "समय के साथ प्रोटीन सांद्रता", "蛋白质浓度随时间变化", "タンパク質濃度の時間変化"],
+    "Protein Concentration vs. Time": ["Concentración de proteína vs. tiempo", "Concentration protéique selon le temps", "Proteinkonzentration gegen Zeit", "પ્રોટીન સાંદ્રતા વિરુદ્ધ સમય", "प्रोटीन सांद्रता बनाम समय", "蛋白浓度与时间", "タンパク質濃度対時間"],
+    "Provide a name, valid email, and message.": ["Indica nombre, correo válido y mensaje.", "Indiquez nom, e-mail valide et message.", "Name, gültige E-Mail und Nachricht eingeben.", "નામ, માન્ય ઇમેઇલ અને સંદેશ આપો.", "नाम, मान्य ईमेल और संदेश दें।", "填写姓名、有效邮箱和消息。", "名前、有効なメール、メッセージを入力。"],
+    "RNA sequence (5′→3′)": ["Secuencia ARN (5′→3′)", "Séquence ARN (5′→3′)", "RNA-Sequenz (5′→3′)", "આરએનએ ક્રમ (5′→3′)", "आरएनए अनुक्रम (5′→3′)", "RNA序列（5′→3′）", "RNA配列（5′→3′）"],
+    "Random Walk Simulation of Molecule Diffusion": ["Paseo aleatorio de difusión molecular", "Marche aléatoire de diffusion moléculaire", "Zufallsbewegung der Moleküldiffusion", "અણુ પ્રસરણ રેન્ડમ વૉક", "अणु प्रसार रैंडम वॉक", "分子扩散随机游走", "分子拡散ランダムウォーク"],
+    "Reading frame": ["Marco de lectura", "Cadre de lecture", "Leserahmen", "રીડિંગ ફ્રેમ", "रीडिंग फ्रेम", "阅读框", "読み枠"],
+    "Reading frame must be 1, 2 or 3.": ["Marco de lectura: 1, 2 o 3.", "Cadre de lecture : 1, 2 ou 3.", "Leserahmen: 1, 2 oder 3.", "ફ્રેમ 1, 2 કે 3 હોવી જોઈએ.", "फ्रेम 1, 2 या 3 होनी चाहिए।", "阅读框必须为1、2或3。", "読み枠は1、2、3のいずれか。"],
+    "Removes the address from the local demo subscription list.": ["Quita el correo de la lista local.", "Retire l’adresse de la liste locale.", "Adresse aus lokaler Demoliste entfernen.", "સ્થાનિક યાદીમાંથી ઇમેઇલ દૂર કરે છે.", "स्थानीय डेमो सूची से पता हटाता है।", "从本地演示订阅列表移除邮箱。", "ローカル購読リストからアドレスを削除。"],
+    "Reverse Complement": ["Complemento inverso", "Complément inverse", "Reverse Komplement", "વિપરીત પૂરક", "रिवर्स कॉम्प्लीमेंट", "反向互补", "逆相補配列"],
+    "Reverse DNA and swap complementary bases.": ["Invierte el ADN y cambia bases complementarias.", "Inversez l’ADN et échangez les bases complémentaires.", "DNA umkehren und komplementäre Basen tauschen.", "ડીએનએ ઊલટાવી પૂરક બેઝ બદલો.", "डीएनए उलटें और पूरक क्षार बदलें।", "反转DNA并替换互补碱基。", "DNAを逆順にし相補塩基に置換。"],
+    "Reverse complement illustration": ["Complemento inverso — Ilustración", "Complément inverse — Illustration", "Reverse Komplement — Abbildung", "વિપરીત પૂરક — ચિત્ર", "रिवर्स कॉम्प्लीमेंट — चित्र", "反向互补 — 示意图", "逆相補配列 — 図"],
+    "Rule-based educational helper, not a generative AI model.": ["Asistente educativo por reglas, no IA generativa.", "Assistant éducatif à règles, pas d’IA générative.", "Regelbasierter Lernhelfer, keine generative KI.", "નિયમ આધારિત શૈક્ષણિક મદદ, જનરેટિવ AI નહીં.", "नियम-आधारित शिक्षक, जनरेटिव AI नहीं।", "基于规则的教学助手，不是生成式AI。", "ルールベースの教育支援。生成AIではありません。"],
+    "Run sample": ["Ejecutar ejemplo", "Exécuter l’exemple", "Beispiel ausführen", "નમૂનો ચલાવો", "नमूना चलाएँ", "运行示例", "サンプルを実行"],
+    "Search pages": ["Buscar páginas", "Rechercher des pages", "Seiten suchen", "પૃષ્ઠો શોધો", "पृष्ठ खोजें", "搜索页面", "ページを検索"],
+    "Security": ["Seguridad", "Sécurité", "Sicherheit", "સુરક્ષા", "सुरक्षा", "安全", "セキュリティ"],
+    "Security Page": ["Seguridad", "Sécurité", "Sicherheit", "સુરક્ષા", "सुरक्षा", "安全", "セキュリティ"],
+    "Security illustration": ["Seguridad — Ilustración", "Sécurité — Illustration", "Sicherheit — Abbildung", "સુરક્ષા — ચિત્ર", "सुरक्षा — चित्र", "安全 — 示意图", "セキュリティ — 図"],
+    "Select Gene": ["Seleccionar gen", "Sélectionner un gène", "Gen auswählen", "જીન પસંદ કરો", "जीन चुनें", "选择基因", "遺伝子を選択"],
+    "Select a page:": ["Selecciona una página:", "Sélectionnez une page :", "Seite auswählen:", "પૃષ્ઠ પસંદ કરો:", "पृष्ठ चुनें:", "选择页面：", "ページを選択："],
+    "Sequence Alignment": ["Alineación de secuencias", "Alignement de séquences", "Sequenzalignment", "ક્રમ ગોઠવણી", "अनुक्रम संरेखण", "序列比对", "配列アラインメント"],
+    "Sequence Alignment — similarity": ["Alineación — similitud", "Alignement — similarité", "Alignment — Ähnlichkeit", "ક્રમ ગોઠવણી — સમાનતા", "अनुक्रम संरेखण — समानता", "序列比对—相似度", "配列アラインメント — 類似度"],
+    "Sequence analysis": ["Análisis de secuencias", "Analyse de séquences", "Sequenzanalyse", "ક્રમ વિશ્લેષણ", "अनुक्रम विश्लेषण", "序列分析", "配列解析"],
+    "Sequence analysis is processed by the server and is not intentionally saved.": ["El servidor procesa secuencias sin guardarlas intencionadamente.", "Le serveur traite les séquences sans les enregistrer volontairement.", "Der Server verarbeitet Sequenzen ohne beabsichtigte Speicherung.", "સર્વર ક્રમ વિશ્લેષણ કરે છે; ઇરાદાપૂર્વક સેવ નથી.", "सर्वर अनुक्रम विश्लेषण करता है और जानबूझकर सहेजता नहीं।", "服务器处理序列分析，应用不会主动保存。", "サーバーが配列を処理し、アプリは意図的に保存しません。"],
+    "Sequence exceeds the allowed length.": ["Secuencia demasiado larga.", "Séquence trop longue.", "Sequenz zu lang.", "ક્રમ ખૂબ લાંબો છે.", "अनुक्रम बहुत लंबा है।", "序列超过允许长度。", "配列が長すぎます。"],
+    "Sequence similarity illustration": ["Alineación de secuencias — Ilustración", "Alignement de séquences — Illustration", "Sequenzalignment — Abbildung", "ક્રમ ગોઠવણી — ચિત્ર", "अनुक्रम संरेखण — चित्र", "序列比对 — 示意图", "配列アラインメント — 図"],
+    "Sequence similarity ratio": ["Proporción de similitud", "Taux de similarité", "Sequenzähnlichkeit", "ક્રમ સમાનતા ગુણોત્તર", "अनुक्रम समानता अनुपात", "序列相似度", "配列類似度"],
+    "Sequences must have the same length for Hamming distance.": ["La distancia de Hamming requiere igual longitud.", "La distance de Hamming exige la même longueur.", "Hamming-Distanz erfordert gleiche Länge.", "હેમિંગ અંતર માટે સમાન લંબાઈ જરૂરી.", "हैमिंग दूरी के लिए समान लंबाई आवश्यक।", "汉明距离要求序列等长。", "ハミング距離には同じ長さが必要。"],
+    "Share this app": ["Compartir aplicación", "Partager l’application", "App teilen", "એપ શેર કરો", "ऐप साझा करें", "分享应用", "アプリを共有"],
+    "Share your thoughts": ["Comparte tus comentarios", "Partagez vos commentaires", "Feedback teilen", "વિચાર શેર કરો", "अपने विचार साझा करें", "分享想法", "感想を共有"],
+    "Sharing is available after public HTTPS deployment.": ["Disponible al desplegar con HTTPS público.", "Disponible après déploiement HTTPS public.", "Teilen nach öffentlicher HTTPS-Bereitstellung.", "જાહેર HTTPS ડિપ્લોય પછી શેર કરી શકો છો.", "सार्वजनिक HTTPS पर डिप्लॉय होने पर साझा करें।", "公开HTTPS部署后可分享。", "公開HTTPSデプロイ後に共有できます。"],
+    "Short Bio (optional)": ["Biografía breve (opcional)", "Courte bio (facultatif)", "Kurzbiografie (optional)", "ટૂંકી ઓળખ (વૈકલ્પિક)", "संक्षिप्त परिचय (वैकल्पिक)", "简短简介（可选）", "短い自己紹介（任意）"],
+    "Sign Up": ["Registrarse", "S’inscrire", "Registrieren", "નોંધણી કરો", "साइन अप", "注册", "登録"],
+    "Signed in as": ["Sesión iniciada como", "Connecté en tant que", "Angemeldet als", "લોગ ઇન થયેલ", "लॉग इन हैं", "已登录为", "ログイン中："],
+    "Signup Page": ["Registrarse", "S’inscrire", "Registrieren", "નોંધણી કરો", "साइन अप", "注册", "登録"],
+    "Simulated Gene Expression Clustering": ["Agrupación de expresión génica simulada", "Classification d’expression génique simulée", "Simuliertes Genexpressions-Clustering", "કૃત્રિમ જીન અભિવ્યક્તિ ક્લસ્ટરિંગ", "सिमुलेटेड जीन अभिव्यक्ति क्लस्टरिंग", "模拟基因表达聚类", "模擬遺伝子発現クラスタリング"],
+    "Snapchat": ["Snapchat", "Snapchat", "Snapchat", "Snapchat", "Snapchat", "Snapchat", "Snapchat"],
+    "Start": ["Inicio", "Début", "Start", "શરૂઆત", "आरंभ", "起点", "開始"],
+    "Step size (movement per step)": ["Tamaño del paso", "Taille du pas", "Schrittgröße", "પગલાનું કદ", "चरण आकार", "步长", "ステップ幅"],
+    "Stop (inclusive)": ["Fin (inclusive)", "Fin (incluse)", "Ende (inklusiv)", "અંત (સમાવેશક)", "अंत (समावेशी)", "终点（含）", "終点（含む）"],
+    "Stores an opt-in locally. No newsletter delivery service is connected.": ["Guarda el consentimiento localmente; no envía boletines.", "Consentement local ; aucun service d’envoi connecté.", "Einwilligung lokal; kein Newsletter-Versand.", "સ્થાનિક મંજૂરી સેવ; મોકલવાની સેવા નથી.", "स्थानीय सहमति; न्यूज़लेटर भेजने की सेवा नहीं।", "仅本地保存订阅，未接入发送服务。", "購読同意はローカル保存。配信サービス未接続。"],
+    "Submit": ["Enviar", "Envoyer", "Absenden", "મોકલો", "भेजें", "提交", "送信"],
+    "Submit Feedback": ["Enviar comentarios", "Envoyer le commentaire", "Feedback absenden", "પ્રતિસાદ મોકલો", "प्रतिक्रिया भेजें", "提交反馈", "フィードバック送信"],
+    "Subscribe": ["Suscribirse", "S’abonner", "Abonnieren", "સબ્સ્ક્રાઇબ કરો", "सदस्यता लें", "订阅", "購読"],
+    "Subscription removed.": ["Suscripción eliminada.", "Abonnement supprimé.", "Abonnement entfernt.", "સબ્સ્ક્રિપ્શન દૂર થયું.", "सदस्यता हटाई गई।", "已取消订阅。", "購読を解除しました。"],
+    "Template strand": ["Hebra molde", "Brin matrice", "Matrizenstrang", "ટેમ્પલેટ સ્ટ્રાન્ડ", "टेम्पलेट स्ट्रैंड", "模板链", "鋳型鎖"],
+    "Terms illustration": ["Condiciones de uso — Ilustración", "Conditions d’utilisation — Illustration", "Nutzungsbedingungen — Abbildung", "ઉપયોગની શરતો — ચિત્ર", "उपयोग की शर्तें — चित्र", "使用条款 — 示意图", "利用条件 — 図"],
+    "Terms of Service": ["Términos del servicio", "Conditions de service", "Nutzungsbedingungen", "સેવાની શરતો", "सेवा की शर्तें", "服务条款", "利用規約"],
+    "Terms of Use": ["Condiciones de uso", "Conditions d’utilisation", "Nutzungsbedingungen", "ઉપયોગની શરતો", "उपयोग की शर्तें", "使用条款", "利用条件"],
+    "Testimonials & Case Studies": ["Testimonios y casos", "Témoignages et études de cas", "Bewertungen und Fallstudien", "પ્રશંસાપત્રો અને કેસ સ્ટડી", "प्रशंसापत्र और केस स्टडी", "用户评价与案例", "利用者の声と事例"],
+    "Testimonials Page": ["Testimonios y casos", "Témoignages et études de cas", "Bewertungen und Fallstudien", "પ્રશંસાપત્રો અને કેસ સ્ટડી", "प्रशंसापत्र और केस स्टडी", "用户评价与案例", "利用者の声と事例"],
+    "Thank you! Feedback saved locally.": ["Gracias. Comentarios guardados localmente.", "Merci ! Commentaire enregistré localement.", "Danke! Feedback lokal gespeichert.", "આભાર! પ્રતિસાદ સ્થાનિક સેવ થયો.", "धन्यवाद! प्रतिक्रिया स्थानीय रूप से सहेजी गई।", "感谢！反馈已本地保存。", "ありがとうございます。ローカル保存しました。"],
+    "The app operator and hosting provider may access stored information or logs.": ["El operador y proveedor pueden acceder a datos o registros.", "L’opérateur et l’hébergeur peuvent accéder aux données ou journaux.", "Betreiber und Hoster können auf Daten oder Logs zugreifen.", "એપ સંચાલક અને હોસ્ટ સંગ્રહિત માહિતી કે લોગ જોઈ શકે છે.", "ऐप संचालक और होस्ट संग्रहीत जानकारी या लॉग देख सकते हैं।", "应用运营者和托管方可能访问存储信息或日志。", "運営者とホスティング事業者が保存データやログにアクセスする場合があります。"],
+    "The tools accept short DNA sequences, not whole genomes.": ["Secuencias cortas, no genomas completos.", "Séquences courtes, pas de génomes complets.", "Kurze DNA-Sequenzen, keine ganzen Genome.", "ટૂંકા DNA ક્રમ, આખું જીનોમ નહીં.", "छोटे डीएनए अनुक्रम, पूरे जीनोम नहीं।", "支持短DNA序列，不支持完整基因组。", "短いDNA配列のみ、全ゲノム不可。"],
+    "There is no complete codon in this frame.": ["No hay codones completos en este marco.", "Aucun codon complet dans ce cadre.", "Kein vollständiges Codon in diesem Rahmen.", "આ ફ્રેમમાં સંપૂર્ણ કોડોન નથી.", "इस फ्रेम में पूर्ण कोडॉन नहीं।", "此阅读框无完整密码子。", "この読み枠に完全なコドンはありません。"],
+    "This demo is not audited or intended for sensitive or clinical data.": ["Demo sin auditoría, no apta para datos sensibles o clínicos.", "Démo non auditée, pas pour données sensibles ou cliniques.", "Nicht auditierte Demo, nicht für sensible/klinische Daten.", "ડેમો ઓડિટ થયેલ નથી; સંવેદનશીલ/ક્લિનિકલ ડેટા નહીં.", "डेमो ऑडिट नहीं हुआ; संवेदनशील या नैदानिक डेटा के लिए नहीं।", "未进行安全审计，不适用于敏感或临床数据。", "監査未実施のデモ。機密・臨床データには不適。"],
+    "This educational bioinformatics project helps students explore DNA sequence analysis and comparisons.": ["Proyecto educativo para explorar análisis y comparación de ADN.", "Projet éducatif pour apprendre l’analyse et la comparaison de l’ADN.", "Lernprojekt für DNA-Analyse und -Vergleich.", "ડીએનએ વિશ્લેષણ અને સરખામણી માટે શૈક્ષણિક પ્રોજેક્ટ.", "डीएनए विश्लेषण और तुलना का शैक्षिक प्रोजेक्ट।", "帮助学生探索DNA分析和比较的教学项目。", "DNA解析と比較を学ぶ教育プロジェクト。"],
+    "Title Page": ["Inicio", "Accueil", "Startseite", "હોમ", "होम", "首页", "ホーム"],
+    "Trailing incomplete codon ignored.": ["Codón final incompleto omitido.", "Codon incomplet final ignoré.", "Unvollständiges Endcodon ignoriert.", "અંતનો અધૂરો કોડોન અવગણ્યો.", "अंत का अपूर्ण कोडॉन छोड़ा गया।", "忽略末尾不完整密码子。", "末尾の不完全コドンを無視。"],
+    "Transcribe, translate and explore simulated gene expression.": ["Transcribe, traduce y explora expresión simulada.", "Transcrivez, traduisez et explorez l’expression simulée.", "Transkription, Translation und simulierte Genexpression.", "ટ્રાન્સક્રિપ્શન, અનુવાદ અને કૃત્રિમ જીન અભિવ્યક્તિ.", "प्रतिलेखन, अनुवाद और सिमुलेटेड जीन अभिव्यक्ति।", "转录、翻译并探索模拟基因表达。", "転写・翻訳・模擬遺伝子発現を探索。"],
+    "Transcription": ["Transcripción", "Transcription", "Transkription", "ટ્રાન્સક્રિપ્શન", "प्रतिलेखन", "转录", "転写"],
+    "Transcription illustration": ["Transcripción — Ilustración", "Transcription — Illustration", "Transkription — Abbildung", "ટ્રાન્સક્રિપ્શન — ચિત્ર", "प्रतिलेखन — चित्र", "转录 — 示意图", "転写 — 図"],
+    "Translation": ["Traducción", "Traduction", "Translation", "અનુવાદ", "अनुवाद", "翻译", "翻訳"],
+    "Translation illustration": ["Traducción — Ilustración", "Traduction — Illustration", "Translation — Abbildung", "અનુવાદ — ચિત્ર", "अनुवाद — चित्र", "翻译 — 示意图", "翻訳 — 図"],
+    "Transport security and backups depend on deployment.": ["Seguridad de transporte y copias dependen del despliegue.", "Sécurité du transport et sauvegardes dépendent du déploiement.", "Transportsicherheit und Backups hängen vom Deployment ab.", "ટ્રાન્સપોર્ટ સુરક્ષા અને બેકઅપ ડિપ્લોય પર આધારિત.", "परिवहन सुरक्षा और बैकअप डिप्लॉयमेंट पर निर्भर।", "传输安全及备份取决于部署。", "通信セキュリティとバックアップはデプロイ環境に依存。"],
+    "Try Free": ["Probar gratis", "Essayer gratuitement", "Kostenlos ausprobieren", "મફતમાં અજમાવો", "मुफ़्त आज़माएँ", "免费试用", "無料で試す"],
+    "Try Nucleotide Count": ["Probar recuento de nucleótidos", "Essayer le comptage", "Nukleotidzählung testen", "ન્યુક્લિયોટાઇડ ગણતરી અજમાવો", "न्यूक्लियोटाइड गिनती आज़माएँ", "试用核苷酸计数", "ヌクレオチド計数を試す"],
+    "Try example": ["Probar ejemplo", "Essayer l’exemple", "Beispiel testen", "નમૂનો અજમાવો", "नमूना आज़माएँ", "试用示例", "例を試す"],
+    "Try for Free": ["Probar gratis", "Essayer gratuitement", "Kostenlos ausprobieren", "મફતમાં અજમાવો", "मुफ़्त आज़माएँ", "免费试用", "無料で試す"],
+    "UNSUBSCRIBE HERE": ["Cancelar suscripción", "Se désabonner", "Abbestellen", "સબ્સ્ક્રિપ્શન રદ", "सदस्यता रद्द", "取消订阅", "購読解除"],
+    "Unable to save subscription.": ["No se pudo guardar la suscripción.", "Impossible d’enregistrer l’abonnement.", "Abonnement konnte nicht gespeichert werden.", "સબ્સ્ક્રિપ્શન સેવ ન થયું.", "सदस्यता सहेज नहीं सके।", "无法保存订阅。", "購読を保存できません。"],
+    "Unable to save the submission. Check the database permissions.": ["No se pudo guardar; revisa permisos de la base de datos.", "Impossible d’enregistrer ; vérifiez les permissions.", "Speichern fehlgeschlagen; Datenbankrechte prüfen.", "સેવ ન થયું; ડેટાબેઝ પરવાનગી તપાસો.", "सहेज नहीं सके; डेटाबेस अनुमति जाँचें।", "无法保存提交，请检查数据库权限。", "保存できません。DB権限を確認。"],
+    "Unable to update subscription.": ["No se pudo actualizar la suscripción.", "Impossible de modifier l’abonnement.", "Abonnement konnte nicht geändert werden.", "સબ્સ્ક્રિપ્શન અપડેટ ન થયું.", "सदस्यता अपडेट नहीं हुई।", "无法更新订阅。", "購読を更新できません。"],
+    "Unsubscribe": ["Cancelar suscripción", "Se désabonner", "Abbestellen", "સબ્સ્ક્રિપ્શન રદ", "सदस्यता रद्द", "取消订阅", "購読解除"],
+    "Use only public or synthetic sequences. This is an educational demo.": ["Usa solo secuencias públicas o sintéticas. Demostración educativa.", "Séquences publiques ou synthétiques uniquement. Démo éducative.", "Nur öffentliche oder synthetische Sequenzen. Lerndemo.", "જાહેર કે કૃત્રિમ ક્રમ જ વાપરો. આ શૈક્ષણિક ડેમો છે.", "केवल सार्वजनिक या कृत्रिम अनुक्रम। यह शैक्षिक डेमो है।", "仅使用公开或合成序列。本应用为教学演示。", "公開または合成配列のみ。教育デモです。"],
+    "Use only public or synthetic sequences. This is an educational demo. Verify results independently.": ["Usa secuencias públicas o sintéticas. Demo educativa; verifica resultados.", "Séquences publiques ou synthétiques. Démo éducative ; vérifiez les résultats.", "Nur öffentliche oder synthetische Sequenzen; Lerndemo. Ergebnisse unabhängig prüfen.", "જાહેર કે કૃત્રિમ ક્રમ જ; શૈક્ષણિક ડેમો. પરિણામ સ્વતંત્ર ચકાસો.", "सार्वजनिक या कृत्रिम अनुक्रम ही। शैक्षिक डेमो; परिणाम स्वतंत्र रूप से जाँचें।", "仅使用公开或合成序列；教学演示，请独立验证结果。", "公開・合成配列のみ。教育デモです。結果を独自に検証してください。"],
+    "Username": ["Usuario", "Identifiant", "Benutzername", "વપરાશકર્તા નામ", "उपयोगकर्ता नाम", "用户名", "ユーザー名"],
+    "Username already taken.": ["Usuario ya usado.", "Identifiant déjà pris.", "Benutzername bereits vergeben.", "નામ પહેલેથી લેવાયું.", "उपयोगकर्ता नाम पहले से लिया गया।", "用户名已被使用。", "ユーザー名は使用済みです。"],
+    "Welcome to Bioinformatics Tool": ["Bienvenido a Bioinformática", "Bienvenue sur l’outil de bioinformatique", "Willkommen beim Bioinformatik-Werkzeug", "બાયોઇન્ફોર્મેટિક્સ સાધનમાં સ્વાગત", "जैवसूचना विज्ञान उपकरण में स्वागत", "欢迎使用生物信息学工具", "バイオ情報ツールへようこそ"],
+    "X / Twitter": ["X / Twitter", "X / Twitter", "X / Twitter", "X / Twitter", "X / Twitter", "X / Twitter", "X / Twitter"],
+    "Your Email": ["Tu correo", "Votre e-mail", "Deine E-Mail", "તમારો ઇમેઇલ", "आपका ईमेल", "您的邮箱", "メールアドレス"],
+    "Your Message": ["Tu mensaje", "Votre message", "Deine Nachricht", "તમારો સંદેશ", "आपका संदेश", "您的消息", "メッセージ"],
+    "Your Name": ["Tu nombre", "Votre nom", "Dein Name", "તમારું નામ", "आपका नाम", "您的姓名", "お名前"],
+    "e.g. GC content": ["p. ej. contenido GC", "p. ex. teneur en GC", "z. B. GC-Gehalt", "દા.ત. GC સામગ્રી", "जैसे GC सामग्री", "如GC含量", "例：GC含量"],
+    "k must be a positive whole number no larger than the sequence length.": ["k debe ser entero positivo y no superar la longitud.", "k doit être entier positif, au plus la longueur.", "k muss positiv und ganzzahlig sein, höchstens Sequenzlänge.", "k ધન પૂર્ણાંક અને ક્રમની લંબાઈથી વધુ નહીં.", "k धनात्मक पूर्णांक हो और अनुक्रम लंबाई से अधिक न हो।", "k必须为正整数且不超过序列长度。", "kは配列長以下の正整数。"],
+}
 
 # Original illustrations: embedded as short, complete string literals.
 EMBEDDED_IMAGES = {
