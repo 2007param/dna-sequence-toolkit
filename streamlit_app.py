@@ -14,6 +14,12 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
+import http.client
+from datetime import datetime, timezone
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from contextlib import closing
 from pathlib import Path
 from difflib import SequenceMatcher
@@ -358,6 +364,7 @@ def launch_demo(page):
 
 def try_free_page():
     st.title(t("Try for Free"))
+    st.button(t("Sequence Workspace"), key="try_workspace",on_click=go_to,args=("Sequence Workspace",))
     st.write(t("All educational tools are free to use without an account."))
     st.write(t("Choose an analysis and load a working sample. You can edit the sample on the tool page."))
     selected = st.selectbox(t("Choose a tool"), list(TOOL_EXAMPLES), format_func=label_formatter(), key="demo_tool")
@@ -369,6 +376,7 @@ def try_free_page():
 
 def learn_more_page():
     st.title(t("Learn More"))
+    st.button(t("Sequence Workspace"), key="learn_workspace",on_click=go_to,args=("Sequence Workspace",))
     st.write(t("Explore the tools below. Open an analysis with a sample input or read the quick-reference guide."))
     for page, description in TOOL_HELP.items():
         c1, c2 = st.columns([3, 1])
@@ -441,10 +449,10 @@ def go_to(page):
     st.session_state["page_choice"] = page
 
 def top_navigation():
-    cols = st.columns(5)
+    cols = st.columns(6)
     for col, (label, page) in zip(cols, [
         ("Home", "Title Page"), ("DNA Tools", "Nucleotide Count"),
-        ("Alignments", "Global Alignment"), ("Learn More", "Learn More"), ("Try for Free", "Try Free")
+        ("Alignments", "Global Alignment"), ("Sequence Workspace", "Sequence Workspace"), ("Learn More", "Learn More"), ("Try for Free", "Try Free")
     ]):
         col.button(t(label), key="nav_" + page, on_click=go_to, args=(page,), width="stretch")
 
@@ -539,6 +547,7 @@ PAGE_BASE_COLORS = {
     "Contact Us":"#F472B6", "Feedback":"#60A5FA", "Newsletter":"#FB923C",
     "UNSUBSCRIBE HERE":"#C084FC", "Lead Magnet":"#38BDF8", "Downloadable Content":"#2D9981",
     "Signup Page":"#F87171", "Learn More":"#7C9C43", "Try Free":"#10B981",
+    "Sequence Workspace":"#C4DBF1",
 }
 PAGE_COLORS = {page: light_palette(color) for page, color in PAGE_BASE_COLORS.items()}
 
@@ -892,6 +901,366 @@ def global_alignment(seq1, seq2):
 def local_alignment(seq1, seq2):
     return align_sequences(seq1, seq2, "local")
 
+# Public nucleotide sequence workspace. Uploaded sequences stay in the current session.
+MAX_FASTA_BYTES = 2 * 1024 * 1024
+MAX_FASTA_RECORDS = 100
+MAX_FASTA_TOTAL = 500_000
+IUPAC_NUCLEOTIDES = frozenset("ACGTURYSWKMBDHVN")
+SAMPLE_FASTA = b">example_1 synthetic DNA\nATGAAATAG\n>example_2 synthetic DNA\nATGACATAG\n"
+NCBI_EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+NCBI_EXAMPLE = "NM_000518.5"
+PAIR_TOOLS = {"Hamming Distance", "Sequence Alignment", "Global Alignment", "Local Alignment"}
+REPORT_NAMES = {"Sequence Alignment": "Sequence Alignment — similarity"}
+
+def parse_fasta(data, source="Uploaded FASTA", detail=""):
+    """Read bounded, multiline, nucleotide FASTA without losing ambiguous symbols."""
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_FASTA_BYTES:
+        raise ValueError("Choose a nonempty FASTA file of at most 2 MB.")
+    try:
+        raw = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("FASTA must be UTF-8 text.") from None
+    records = []
+    header = None
+    pieces = []
+    length = total = 0
+
+    def finish():
+        nonlocal total
+        if header is None:
+            return
+        if not pieces:
+            raise ValueError("Every FASTA header must have a sequence.")
+        sequence = "".join(pieces)
+        if "T" in sequence and "U" in sequence:
+            raise ValueError("A nucleotide record cannot mix T and U.")
+        total += len(sequence)
+        if len(records) >= MAX_FASTA_RECORDS or total > MAX_FASTA_TOTAL:
+            raise ValueError("Limit: 100 records and 500,000 total bases.")
+        records.append({"id": header.split()[0], "header": header, "sequence": sequence,
+                        "source": source, "detail": detail})
+
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            finish()
+            header = line[1:].strip()
+            if not header or len(header) > 512 or any(not c.isprintable() for c in header):
+                raise ValueError("FASTA headers must contain 1–512 printable characters.")
+            pieces = []
+            length = 0
+        else:
+            if header is None:
+                raise ValueError("FASTA records must begin with a > header.")
+            seq = "".join(line.split()).upper()
+            if not seq or not set(seq) <= IUPAC_NUCLEOTIDES:
+                raise ValueError("Use nucleotide FASTA (IUPAC bases only; no gaps or protein sequences).")
+            length += len(seq)
+            if length > MAX_SEQUENCE_LENGTH:
+                raise ValueError("Limit: 100,000 bases per record. Select a smaller region.")
+            pieces.append(seq)
+    finish()
+    if not records:
+        raise ValueError("No FASTA records found.")
+    return records
+
+def make_fasta(records):
+    return "".join(">" + r["header"] + "\n" +
+                   "\n".join(r["sequence"][i:i+70] for i in range(0,len(r["sequence"]),70)) + "\n"
+                   for r in records)
+
+def summarize_record(record):
+    seq = record["sequence"]
+    counts = {base: seq.count(base) for base in "ACGTU"}
+    known = sum(counts.values())
+    return {"Record": record["id"], "Source": record["source"], "Length (nt)": len(seq),
+            **counts, "Ambiguous bases": len(seq)-known,
+            "GC (%) among known bases": round(100*(counts["G"]+counts["C"])/known, 4) if known else None}
+
+def safe_csv(table):
+    # Prevent spreadsheet formula injection via arbitrary FASTA headers.
+    sanitized = table.copy()
+    for name in sanitized.columns:
+        if sanitized[name].dtype == object or str(sanitized[name].dtype).startswith("str"):
+            sanitized[name] = sanitized[name].map(
+                lambda x: "'" + x if isinstance(x,str) and (x.startswith(("\t","\r","\n")) or x.lstrip().startswith(("=", "+", "-", "@"))) else x)
+    return sanitized.to_csv(index=False).encode("utf-8-sig")
+
+def localized_summary(records, language):
+    rows = [summarize_record(record) for record in records]
+    for row in rows:
+        row["Source"] = translate_text(row["Source"], language)
+    return pd.DataFrame(rows).rename(columns=lambda col: translate_text(col,language))
+
+def ncbi_accession(value):
+    accession = value.strip().upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,29}(?:\.\d{1,6})?",accession) or not re.search(r"\d",accession.split(".")[0]):
+        raise ValueError("Enter one NCBI nucleotide accession, e.g. NM_000518.5.")
+    return accession
+
+def get_ncbi_email():
+    email = os.environ.get("NCBI_EMAIL", "").strip()
+    if not email:
+        try:
+            email = str(st.secrets.get("NCBI_EMAIL","")).strip()
+        except (FileNotFoundError, KeyError):
+            pass
+    return email if is_valid_email(email) else ""
+
+@st.cache_resource(show_spinner=False)
+def ncbi_rate_state():
+    # This resource is shared among sessions in the current process.
+    return {"lock": threading.Lock(), "last": float("-inf")}
+
+def wait_ncbi_rate():
+    state = ncbi_rate_state()
+    with state["lock"]:
+        delay = 0.5 - (time.monotonic() - state["last"])
+        if delay > 0:
+            time.sleep(delay)
+        state["last"] = time.monotonic()
+
+def ncbi_request_url(accession, email, start=None, stop=None):
+    accession = ncbi_accession(accession)
+    if not is_valid_email(email):
+        raise ValueError("NCBI retrieval needs a valid developer contact email in app settings.")
+    params = {"db":"nuccore", "id":accession, "rettype":"fasta", "retmode":"text",
+              "tool":"bioinformatics_sequence_workspace", "email":email}
+    if start is not None or stop is not None:
+        if not isinstance(start,int) or not isinstance(stop,int) or not (1 <= start <= stop <= 10**12) or stop-start+1 > MAX_SEQUENCE_LENGTH:
+            raise ValueError("Choose a valid 1-based region of at most 100,000 bases.")
+        params.update(seq_start=start,seq_stop=stop,strand=1)
+    return NCBI_EFETCH + "?" + urlencode(params)
+
+def retrieve_ncbi(accession, email, start=None, stop=None):
+    """Fetch exactly one public nucleotide record and bound bandwidth/latency."""
+    accession = ncbi_accession(accession)
+    url = ncbi_request_url(accession,email,start,stop)
+    wait_ncbi_rate()
+    try:
+        request = Request(url, headers={"User-Agent":"BioinformaticsSequenceWorkspace/1.0",
+                                        "Accept":"text/plain", "Accept-Encoding":"identity"})
+        with urlopen(request,timeout=15) as response:
+            data = response.read(MAX_FASTA_BYTES+1)
+    except HTTPError as exc:
+        if exc.code == 429:
+            raise ValueError("NCBI is rate limiting requests. Try again later.") from None
+        if exc.code in (400,404):
+            raise ValueError("NCBI could not find this accession or region.") from None
+        raise ValueError("NCBI is temporarily unavailable. Try again later.") from None
+    except (URLError, TimeoutError, OSError, http.client.HTTPException):
+        raise ValueError("NCBI could not be reached. Check your connection or try again later.") from None
+    if len(data) > MAX_FASTA_BYTES:
+        raise ValueError("Limit: 100,000 bases per record. Select a smaller region.")
+    if not data.lstrip().startswith(b">"):
+        raise ValueError("NCBI did not return a valid FASTA record. Check the accession and region.")
+    detail = accession if start is None else f"{accession}:{start}–{stop}"
+    records = parse_fasta(data,"NCBI",detail)
+    if len(records) != 1:
+        raise ValueError("NCBI did not return a single nucleotide record.")
+    if start is not None and len(records[0]["sequence"]) != stop-start+1:
+        raise ValueError("NCBI did not return the full requested region. Check the coordinates.")
+    records[0]["url"] = "https://www.ncbi.nlm.nih.gov/nuccore/" + accession
+    records[0]["retrieved"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return records[0]
+
+@st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
+def cached_ncbi(accession,email,start,stop):
+    # Only public NCBI records are cached; user's uploaded FASTA is never cached.
+    return retrieve_ncbi(accession,email,start,stop)
+
+def set_workspace_records(records):
+    if len(records) > MAX_FASTA_RECORDS or sum(len(r["sequence"]) for r in records) > MAX_FASTA_TOTAL:
+        raise ValueError("Limit: 100 records and 500,000 total bases.")
+    st.session_state["workspace_records"] = records
+    for key in ("workspace_first","workspace_second"):
+        st.session_state.pop(key,None)
+
+def workspace_plan(page, first, second=None):
+    selected = [first] if page not in PAIR_TOOLS else [first,second]
+    if any(r is None for r in selected):
+        raise ValueError("Choose two records for this tool.")
+    seqs = [r["sequence"] for r in selected]
+    for seq in seqs:
+        # Ambiguous bases are summarized but never silently substituted or removed.
+        alphabet = "ACGU" if page == "Translation" and "U" in seq else "ACGT"
+        if not set(seq) <= set(alphabet):
+            raise ValueError("This tool requires unambiguous DNA; Translation also accepts unambiguous RNA.")
+        if page in {"Sequence Alignment","Global Alignment","Local Alignment"} and len(seq)>MAX_ALIGNMENT_LENGTH:
+            raise ValueError("Alignment tools accept at most 2,000 bases per sequence.")
+    if page == "Hamming Distance" and len(seqs[0]) != len(seqs[1]):
+        raise ValueError("Sequences must have the same length for Hamming distance.")
+    keys = [k for k in TOOL_EXAMPLES[page] if isinstance(TOOL_EXAMPLES[page][k],str)]
+    values = dict(zip(keys,seqs))
+    if page == "K-mer Analysis":
+        values["kmer_k"] = min(3,len(seqs[0]))
+    if page == "Translation":
+        values["translation_frame"] = 1
+    if page == "Transcription":
+        values["strand_choice"] = "Coding strand"
+    provenance = {key:dict(record) for key,record in zip(keys,selected)}
+    return values, provenance
+
+def open_workspace_analysis(page, values, provenance):
+    st.session_state["pending_workspace"] = (page,values,provenance)
+    go_to(page)
+
+def source_text(record, language):
+    tr = lambda x: translate_text(x,language)
+    if not record:
+        return tr("Manual input")
+    parts = [tr(record["source"]),record["header"]]
+    if record.get("detail"):
+        parts.append(record["detail"])
+    if record.get("url"):
+        parts.append(record["url"])
+    if record.get("retrieved"):
+        parts.append(record["retrieved"])
+    return " | ".join(parts)
+
+def analysis_report(page, inputs, result, parameters=None, provenance=None, language="English", generated=None):
+    """Create an escaped, self-contained, printable report; contains no active code."""
+    tr = lambda x: translate_text(x,language)
+    esc = lambda x: html.escape(str(x),quote=True)
+    title = tr(REPORT_NAMES.get(page,page))
+    stamp = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lang_code = {"English":"en","Spanish":"es","French":"fr","German":"de","Gujarati":"gu",
+                 "Hindi":"hi","Chinese":"zh","Japanese":"ja"}.get(language,"en")
+    parts = [f'<!doctype html><html lang="{lang_code}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+             f"<title>{esc(title)}</title>",
+             """<style>body{font-family:system-ui,sans-serif;color:#111;background:#fff;max-width:960px;margin:0 auto;padding:32px;line-height:1.5}header{border-bottom:4px solid #176a54;padding-bottom:18px}h1{margin:0;color:#104c3c}h2{color:#104c3c;margin-top:30px}p{overflow-wrap:anywhere}small{color:#475569}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f1f5f9;padding:14px;border-radius:6px;font-family:monospace;word-break:break-all}table{border-collapse:collapse;width:100%;font-size:14px;overflow-wrap:anywhere}th,td{padding:8px;border:1px solid #cbd5e1;text-align:left}th{background:#dcefe7}tr:nth-child(even){background:#f8fafc}footer{border-top:1px solid #cbd5e1;margin-top:24px;padding-top:12px;color:#475569}@media print{body{padding:0}pre{break-inside:auto}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>""",
+             f"<header><small>{esc(tr('Bioinformatics Tool'))} · {esc(stamp)}</small><h1>{esc(title)}</h1><p>{esc(tr('Analysis report'))}</p></header>"]
+    if parameters:
+        parts.append(f"<h2>{esc(tr('Parameters'))}</h2><ul>")
+        for name,value in parameters.items():
+            parts.append(f"<li><b>{esc(tr(name))}:</b> {esc(tr(value))}</li>")
+        parts.append("</ul>")
+    parts.append(f"<h2>{esc(tr('Results'))}</h2>")
+    if isinstance(result,pd.DataFrame):
+        parts.append(result.to_html(index=False,escape=True,border=0,na_rep="—"))
+    else:
+        parts.append(f"<pre>{esc(result)}</pre>")
+    if inputs:
+        parts.append(f"<h2>{esc(tr('Input sequences'))}</h2>")
+    provenance = provenance or {}
+    for i,(key,sequence) in enumerate(inputs.items(),1):
+        normalized = "".join(sequence.split()).upper()
+        record = provenance.get(key)
+        if record and normalized != record["sequence"]:
+            record = None   # An edited sequence must never falsely inherit an accession.
+        parts.append(f"<h3>{esc(tr('Sequence'))} {i} · {len(normalized):,} nt</h3>")
+        parts.append(f"<p><b>{esc(tr('Source'))}:</b> {esc(source_text(record,language))}</p>")
+        digest = hashlib.sha256(normalized.encode()).hexdigest()
+        parts.append(f"<small>SHA-256: {digest}</small><pre>{esc(normalized)}</pre>")
+    if page in TOOL_HELP:
+        parts.append(f"<h2>{esc(tr('Method'))}</h2><p>{esc(tr(TOOL_HELP[page]))}</p>")
+    parts.append(f"<footer>{esc(tr('Use only public or synthetic sequences. This is an educational demo. Verify results independently.'))}</footer></body></html>")
+    return "".join(parts).encode("utf-8")
+
+def report_button(page, inputs, result, parameters=None, provenance=None):
+    if provenance is None:
+        provenance = st.session_state.get("analysis_provenance",{})
+    payload = analysis_report(page,inputs,result,parameters,provenance,current_language())
+    filename = re.sub(r"[^a-zA-Z0-9]+","_",page).lower() + "_report.html"
+    st.download_button(t("Download analysis report"),payload,filename,"text/html",
+                       key="report_"+page,on_click="ignore",width="stretch")
+
+def sequence_workspace():
+    st.title(t("Sequence Workspace"))
+    st.write(t("Import nucleotide FASTA, fetch public NCBI records, and send sequences to any compatible analysis tool."))
+    st.caption(t("Only use public or synthetic sequences. Uploaded data is kept in this session, not in the app database."))
+    upload_tab, ncbi_tab = st.tabs([t("Upload FASTA"), t("Fetch from NCBI")])
+    with upload_tab:
+        uploaded = st.file_uploader(t("Choose a nucleotide FASTA file"),
+                                    type=["fasta","fa","fna","fas","txt"],key="workspace_upload",max_upload_size=2)
+        st.caption(t("Limit: 2 MB, 100 records, 100,000 bases per record, 500,000 bases total."))
+        if st.button(t("Import FASTA"),key="workspace_import",disabled=uploaded is None,type="primary"):
+            try:
+                set_workspace_records(parse_fasta(uploaded.getvalue(),"Uploaded FASTA",uploaded.name))
+                st.success(t("Records imported."))
+            except ValueError as exc:
+                st.error(t(str(exc)))
+        st.download_button(t("Download sample FASTA"),SAMPLE_FASTA,"sample.fasta","text/plain",key="workspace_sample_download",on_click="ignore")
+        if st.button(t("Load sample FASTA"),key="workspace_sample"):
+            set_workspace_records(parse_fasta(SAMPLE_FASTA,"Synthetic sample"))
+            st.success(t("Records imported."))
+    with ncbi_tab:
+        st.caption(t("Enter an accession from the NCBI Nucleotide database. Fetching adds the record to your workspace."))
+        accession = st.text_input(t("NCBI accession"),NCBI_EXAMPLE,key="workspace_accession")
+        region = st.checkbox(t("Limit to a nucleotide coordinate range"),key="workspace_region")
+        start = stop = None
+        if region:
+            a,b = st.columns(2)
+            start = int(a.number_input(t("Start (1-based)"),min_value=1,value=1,step=1,max_value=10**12,key="workspace_start"))
+            stop = int(b.number_input(t("End (inclusive)"),min_value=1,value=100,step=1,max_value=10**12,key="workspace_stop"))
+        email = get_ncbi_email()
+        if not email:
+            st.info(t("Live NCBI retrieval requires the app owner to configure NCBI_EMAIL in Streamlit secrets. No API key is needed."))
+        if st.button(t("Fetch sequence"),key="workspace_fetch",type="primary"):
+            try:
+                with st.spinner(t("Retrieving sequence from NCBI…")):
+                    record = cached_ncbi(ncbi_accession(accession),email,start,stop)
+                existing = st.session_state.get("workspace_records",[])
+                # Fetching the same record/region again replaces it, not duplicates it.
+                records = [r for r in existing if not (r["source"]=="NCBI" and r["detail"]==record["detail"])] + [record]
+                set_workspace_records(records)
+                st.success(t("Records imported."))
+            except ValueError as exc:
+                st.error(t(str(exc)))
+        try:
+            valid_accession = ncbi_accession(accession)
+        except ValueError:
+            valid_accession = None
+        if valid_accession:
+            st.link_button(t("View record on NCBI"),"https://www.ncbi.nlm.nih.gov/nuccore/"+valid_accession)
+        st.link_button(t("NCBI Nucleotide"),"https://www.ncbi.nlm.nih.gov/nuccore/")
+        st.link_button(t("NCBI E-utilities documentation"),"https://www.ncbi.nlm.nih.gov/books/NBK25499/")
+    records = st.session_state.get("workspace_records",[])
+    if not records:
+        st.info(t("Import a FASTA file, load the sample, or retrieve a public NCBI record to get started."))
+        return
+    st.divider()
+    if st.button(t("Clear workspace"),key="workspace_clear"):
+        set_workspace_records([])
+        st.session_state.pop("analysis_provenance",None)
+        st.session_state.pop("pending_workspace",None)
+        st.rerun()
+    st.subheader(t("Imported records"))
+    summary = localized_summary(records,current_language())
+    st.dataframe(summary,hide_index=True,width="stretch")
+    st.caption(t("GC percentage excludes ambiguous bases from the denominator; a missing value means no known bases."))
+    st.download_button(t("Download summary CSV"),safe_csv(summary),"sequence_summary.csv","text/csv",
+                       key="workspace_summary_download",on_click="ignore")
+    st.download_button(t("Download all records as FASTA"),make_fasta(records).encode(),"sequences.fasta","text/plain",
+                       key="workspace_fasta_download",on_click="ignore")
+    first = st.selectbox(t("Choose a record"),range(len(records)),key="workspace_first",
+                         format_func=lambda i:f"{i+1}. {records[i]['id']} ({len(records[i]['sequence']):,} nt)")
+    record = records[first]
+    st.text(source_text(record,current_language()))
+    if record.get("url"):
+        st.link_button(t("View original source"),record["url"],key="workspace_original")
+    st.code(record["sequence"][:300]+("…" if len(record["sequence"])>300 else ""),language=None,wrap_lines=True)
+    st.caption(t("Preview: first 300 bases."))
+    report_button("Sequence Workspace",{"selected":record["sequence"]},localized_summary([record],current_language()),
+                  provenance={"selected":record},parameters={"Method":"GC percentage excludes ambiguous bases from the denominator; a missing value means no known bases."})
+    st.subheader(t("Analyze selected records"))
+    tool = st.selectbox(t("Choose a tool"),list(TOOL_EXAMPLES),format_func=label_formatter(),key="workspace_tool")
+    second = None
+    if tool in PAIR_TOOLS:
+        other = st.selectbox(t("Choose a second record"),range(len(records)),index=min(1,len(records)-1),key="workspace_second",
+                             format_func=lambda i:f"{i+1}. {records[i]['id']} ({len(records[i]['sequence']):,} nt)")
+        second = records[other]
+    try:
+        values,provenance = workspace_plan(tool,record,second)
+    except ValueError as exc:
+        st.warning(t(str(exc)))
+        values,provenance = None,None
+    st.button(t("Open analysis"),key="workspace_analyze",type="primary",disabled=values is None,
+              on_click=open_workspace_analysis,args=(tool,values,provenance))
+
+
 def title_page():
     apply_background_color("#D6EAF8")
     homepage()
@@ -907,6 +1276,7 @@ def about_us_page():
 def nucleotide_count_page():
     apply_background_color("#FFC0CB")
     st.header(t("Nucleotide Count"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Nucleotide Count",on_click=go_to,args=("Sequence Workspace",))
     sequence = st.text_area(t("Enter a DNA sequence:"), key="nucleotide_input")
     if sequence:
         try:
@@ -915,6 +1285,7 @@ def nucleotide_count_page():
             for col, (base, count) in zip(cols, counts.items()):
                 col.metric(base, count)
             st.bar_chart(pd.DataFrame({t("Count"): counts}))
+            report_button("Nucleotide Count",{"nucleotide_input":sequence},pd.DataFrame(list(counts.items()),columns=[t("Base"),t("Count")]))
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image2()
@@ -922,6 +1293,7 @@ def nucleotide_count_page():
 def kmer_analysis_page():
     apply_background_color("#008000")
     st.header(t("K-mer Analysis"))
+    st.button(t("Sequence Workspace"),key="workspace_link_K-mer Analysis",on_click=go_to,args=("Sequence Workspace",))
     sequence = st.text_area(t("Enter a DNA sequence:"), key="kmer_input")
     k = st.number_input(t("Enter the value of k:"), min_value=1, max_value=100, value=st.session_state.get("kmer_k", 3), step=1, key="kmer_k")
     if sequence:
@@ -930,6 +1302,7 @@ def kmer_analysis_page():
             table = pd.DataFrame(kmers.items(), columns=[t("K-mer"), t("Count")]).sort_values(t("Count"), ascending=False)
             st.dataframe(table, hide_index=True, width="stretch")
             st.download_button(t("Download k-mer counts"), table.to_csv(index=False), "kmers.csv", "text/csv")
+            report_button("K-mer Analysis",{"kmer_input":sequence},table,{"k":int(k)})
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image3()
@@ -937,6 +1310,7 @@ def kmer_analysis_page():
 def gene_finding_page():
     apply_background_color("#00FF00")
     st.header(t("Gene Finding"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Gene Finding",on_click=go_to,args=("Sequence Workspace",))
     st.caption(t("Candidate open reading frames on the provided 5′→3′ strand only; not confirmed genes. Coordinates are 1-based and inclusive."))
     sequence = st.text_area(t("Enter a DNA sequence:"), key="gene_input")
     if sequence:
@@ -951,8 +1325,12 @@ def gene_finding_page():
                 start, end, _ = genes[selected]
                 candidate = normalize_sequence(sequence)[start - 1:end]
                 st.code(candidate, language=None)
+                result = df
             else:
-                st.info(t("No complete ATG-to-stop open reading frames were found."))
+                result = t("No complete ATG-to-stop open reading frames were found.")
+                st.info(result)
+            report_button("Gene Finding",{"gene_input":sequence},result,
+                          {"Method":"Candidate open reading frames on the provided 5′→3′ strand only; not confirmed genes. Coordinates are 1-based and inclusive."})
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image4()
@@ -960,11 +1338,14 @@ def gene_finding_page():
 def hamming_distance_page():
     apply_background_color("#D3D3D3")
     st.header(t("Hamming Distance"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Hamming Distance",on_click=go_to,args=("Sequence Workspace",))
     seq1 = st.text_area(t("Enter a DNA sequence:"), key="hamming_seq1")
     seq2 = st.text_area(t("Enter another DNA sequence:"), key="hamming_seq2")
     if seq1 and seq2:
         try:
-            st.metric(t("Hamming Distance"), hamming_distance(seq1, seq2))
+            distance = hamming_distance(seq1,seq2)
+            st.metric(t("Hamming Distance"),distance)
+            report_button("Hamming Distance",{"hamming_seq1":seq1,"hamming_seq2":seq2},f'{t("Hamming Distance")}: {distance}')
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image5()
@@ -972,10 +1353,13 @@ def hamming_distance_page():
 def reverse_complement_page():
     apply_background_color("#FFD700")
     st.header(t("Reverse Complement"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Reverse Complement",on_click=go_to,args=("Sequence Workspace",))
     sequence = st.text_area(t("Enter a DNA sequence (5′→3′):"), key="reverse_input")
     if sequence:
         try:
-            st.code(reverse_complement(sequence), language=None)
+            result = reverse_complement(sequence)
+            st.code(result, language=None)
+            report_button("Reverse Complement",{"reverse_input":sequence},result)
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image6()
@@ -983,10 +1367,13 @@ def reverse_complement_page():
 def gc_content_page():
     apply_background_color("#A52A2A")
     st.header(t("GC Content"))
+    st.button(t("Sequence Workspace"),key="workspace_link_GC Content",on_click=go_to,args=("Sequence Workspace",))
     sequence = st.text_area(t("Enter a DNA sequence:"), key="gc_input")
     if sequence:
         try:
-            st.metric(t("GC Content"), f"{gc_content(sequence):.2f}%")
+            percent = f"{gc_content(sequence):.2f}%"
+            st.metric(t("GC Content"),percent)
+            report_button("GC Content",{"gc_input":sequence},f'{t("GC Content")}: {percent}')
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image7()
@@ -994,12 +1381,15 @@ def gc_content_page():
 def transcription_page():
     apply_background_color("#FFA500")
     st.header(t("Transcription"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Transcription",on_click=go_to,args=("Sequence Workspace",))
     strand = st.radio(t("Input strand (written 5′→3′)"), ["Coding strand", "Template strand"], format_func=label_formatter(), key="strand_choice")
     sequence = st.text_area(t("Enter a DNA sequence:"), key="transcription_input")
     if sequence:
         try:
             st.write(t("RNA sequence (5′→3′)"))
-            st.code(transcription(sequence, "coding" if strand == "Coding strand" else "template"), language=None)
+            result = transcription(sequence, "coding" if strand == "Coding strand" else "template")
+            st.code(result, language=None)
+            report_button("Transcription",{"transcription_input":sequence},result,{"Input strand (written 5′→3′)":strand})
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image8()
@@ -1007,6 +1397,7 @@ def transcription_page():
 def translation_page():
     apply_background_color("#FAD7A0")
     st.header(t("Translation"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Translation",on_click=go_to,args=("Sequence Workspace",))
     st.caption(t("Enter coding DNA or RNA in the 5′→3′ direction. * denotes a stop codon. Translation is a frame-wise codon display, not protein prediction."))
     sequence = st.text_area(t("Enter a DNA or RNA sequence:"), key="translation_input")
     frame = st.selectbox(t("Reading frame"), [1, 2, 3], key="translation_frame")
@@ -1018,8 +1409,12 @@ def translation_page():
             else:
                 st.code(protein, language=None)
             remaining = len("".join(sequence.split())) - (frame - 1)
+            result = protein if protein else t("There is no complete codon in this frame.")
             if remaining > 0 and remaining % 3:
                 st.caption(t("Trailing incomplete codon ignored."))
+                result += "\n"+t("Trailing incomplete codon ignored.")
+            report_button("Translation",{"translation_input":sequence},result,{"Reading frame":frame,
+                          "Method":"Enter coding DNA or RNA in the 5′→3′ direction. * denotes a stop codon. Translation is a frame-wise codon display, not protein prediction."})
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image9()
@@ -1027,18 +1422,24 @@ def translation_page():
 def sequence_alignment_page():
     apply_background_color("#808000")
     st.header(t("Sequence Alignment — similarity"))
+    st.button(t("Sequence Workspace"),key="workspace_link_Sequence Alignment — similarity",on_click=go_to,args=("Sequence Workspace",))
     st.caption(t("Heuristic matching-block similarity, averaged in both directions. It is not percent sequence identity; use Global or Local Alignment for scored biological alignments."))
     seq1 = st.text_area(t("Enter a DNA sequence:"), key="similarity_seq1")
     seq2 = st.text_area(t("Enter another DNA sequence:"), key="similarity_seq2")
     if seq1 and seq2:
         try:
-            st.metric(t("Sequence similarity ratio"), f"{sequence_alignment(seq1, seq2):.2f}%")
+            percent = f"{sequence_alignment(seq1,seq2):.2f}%"
+            st.metric(t("Sequence similarity ratio"),percent)
+            report_button("Sequence Alignment",{"similarity_seq1":seq1,"similarity_seq2":seq2},
+                          f'{t("Sequence similarity ratio")}: {percent}',
+                          {"Method":"Heuristic matching-block similarity, averaged in both directions. It is not percent sequence identity; use Global or Local Alignment for scored biological alignments."})
         except ValueError as exc:
             st.error(t_error(str(exc)))
     display_image10()
 
 def alignment_page(mode):
     st.header(t("Global Sequence Alignment" if mode == "global" else "Local Sequence Alignment"))
+    st.button(t("Sequence Workspace"),key="workspace_link_"+mode,on_click=go_to,args=("Sequence Workspace",))
     st.caption(t("Match +2, mismatch −1, gap open −2, gap extension −0.5. Shows one optimal alignment. Limit: 2,000 bases per input."))
     seq1 = st.text_area(t("Enter a DNA sequence:"), key=mode+"_seq1")
     seq2 = st.text_area(t("Enter another DNA sequence:"), key=mode+"_seq2")
@@ -1046,10 +1447,15 @@ def alignment_page(mode):
         try:
             result = align_sequences(seq1, seq2, mode)
             if result is None:
-                st.info(t("No positive-scoring local alignment was found."))
+                output = t("No positive-scoring local alignment was found.")
+                st.info(output)
             else:
                 st.metric(t("Alignment score"), f"{result.score:g}")
                 st.code(str(result), language=None)
+                output = f'{t("Alignment score")}: {result.score:g}\n{result}'
+            report_button("Global Alignment" if mode=="global" else "Local Alignment",
+                          {mode+"_seq1":seq1,mode+"_seq2":seq2},output,
+                          {"Method":"Match +2, mismatch −1, gap open −2, gap extension −0.5. Shows one optimal alignment. Limit: 2,000 bases per input."})
         except ValueError as exc:
             st.error(t_error(str(exc)))
 
@@ -1124,6 +1530,7 @@ PAGES = {
     "Newsletter": newsletter_page, "UNSUBSCRIBE HERE": unsubscribe_page, "Lead Magnet": lead_magnet,
     "Downloadable Content": downloadable_content, "Signup Page": signup_page,
     "Learn More": learn_more_page, "Try Free": try_free_page,
+    "Sequence Workspace": sequence_workspace,
 }
 
 def main():
@@ -1148,7 +1555,21 @@ def main():
     if st.session_state.get("pending_example") == page:
         for key, value in TOOL_EXAMPLES[page].items():
             st.session_state[key] = value
+            if isinstance(value,str):
+                st.session_state.setdefault("analysis_provenance",{})[key] = {
+                    "sequence":value, "header":page, "source":"Synthetic sample", "detail":""}
+            else:
+                st.session_state.setdefault("analysis_provenance",{}).pop(key,None)
+        if page=="Translation":
+            st.session_state["translation_frame"]=1
+        elif page=="Transcription":
+            st.session_state["strand_choice"]="Coding strand"
         st.session_state.pop("pending_example", None)
+    pending = st.session_state.get("pending_workspace")
+    if pending and pending[0] == page:
+        _,values,provenance = st.session_state.pop("pending_workspace")
+        st.session_state.update(values)
+        st.session_state.setdefault("analysis_provenance",{}).update(provenance)
     PAGES.get(page, error_404)()
     add_social_sharing_buttons()
     footer()
@@ -1156,6 +1577,79 @@ def main():
 
 
 TRANSLATIONS = {
+    "Sequence Workspace": ["Espacio de secuencias", "Espace de séquences", "Sequenz-Arbeitsbereich", "અનુક્રમ કાર્યક્ષેત્ર", "अनुक्रम कार्यक्षेत्र", "序列工作区", "配列ワークスペース"],
+    "Import nucleotide FASTA, fetch public NCBI records, and send sequences to any compatible analysis tool.": ["Importa FASTA de nucleótidos, recupera registros públicos de NCBI y envía secuencias a herramientas compatibles.", "Importez des FASTA nucléotidiques, récupérez des données publiques NCBI et envoyez les séquences aux outils compatibles.", "Nukleotid-FASTA importieren, öffentliche NCBI-Datensätze abrufen und Sequenzen mit kompatiblen Werkzeugen analysieren.", "ન્યુક્લિયોટાઇડ FASTA આયાત કરો, જાહેર NCBI રેકોર્ડ મેળવો અને સુસંગત સાધનમાં અનુક્રમ મોકલો.", "न्यूक्लियोटाइड FASTA आयात करें, सार्वजनिक NCBI रिकॉर्ड प्राप्त करें और संगत विश्लेषण टूल में अनुक्रम भेजें।", "导入核苷酸 FASTA、获取 NCBI 公共记录，并将序列发送至兼容的分析工具。", "ヌクレオチドFASTAを読み込み、NCBIの公開レコードを取得し、対応する分析ツールで解析できます。"],
+    "Only use public or synthetic sequences. Uploaded data is kept in this session, not in the app database.": ["Usa solo secuencias públicas o sintéticas. Los datos se conservan en esta sesión, no en la base de datos.", "Utilisez uniquement des séquences publiques ou synthétiques. Les données importées restent dans cette session, pas dans la base de données.", "Nur öffentliche oder synthetische Sequenzen verwenden. Hochgeladene Daten bleiben in dieser Sitzung, nicht in der Datenbank.", "માત્ર જાહેર અથવા કૃત્રિમ અનુક્રમ વાપરો. અપલોડ કરેલો ડેટા આ સત્રમાં રહે છે, એપના ડેટાબેઝમાં નહીં.", "केवल सार्वजनिक या कृत्रिम अनुक्रम उपयोग करें। अपलोड डेटा इस सत्र में रहता है, ऐप डेटाबेस में नहीं।", "仅使用公开或合成序列。上传的数据仅保留在当前会话中，不存入应用数据库。", "公開配列または合成配列のみ使用してください。アップロードデータは現在のセッションに保持され、アプリのデータベースには保存されません。"],
+    "Upload FASTA": ["Subir FASTA", "Importer FASTA", "FASTA hochladen", "FASTA અપલોડ", "FASTA अपलोड", "上传 FASTA", "FASTAをアップロード"],
+    "Fetch from NCBI": ["Obtener de NCBI", "Récupérer depuis NCBI", "Von NCBI abrufen", "NCBI માંથી મેળવો", "NCBI से प्राप्त करें", "从 NCBI 获取", "NCBIから取得"],
+    "Choose a nucleotide FASTA file": ["Elige un archivo FASTA de nucleótidos", "Choisissez un fichier FASTA nucléotidique", "Nukleotid-FASTA-Datei auswählen", "ન્યુક્લિયોટાઇડ FASTA ફાઇલ પસંદ કરો", "न्यूक्लियोटाइड FASTA फ़ाइल चुनें", "选择核苷酸 FASTA 文件", "ヌクレオチドFASTAファイルを選択"],
+    "Limit: 2 MB, 100 records, 100,000 bases per record, 500,000 bases total.": ["Límite: 2 MB, 100 registros, 100 000 bases por registro y 500 000 en total.", "Limite : 2 Mo, 100 entrées, 100 000 bases par entrée et 500 000 au total.", "Grenze: 2 MB, 100 Datensätze, 100.000 Basen pro Datensatz, insgesamt 500.000.", "મર્યાદા: 2 MB, 100 રેકોર્ડ, પ્રતિ રેકોર્ડ 100,000 અને કુલ 500,000 બેઝ.", "सीमा: 2 MB, 100 रिकॉर्ड, प्रति रिकॉर्ड 100,000 और कुल 500,000 बेस।", "限制：2 MB、100 条记录、每条 100,000 个碱基、总计 500,000 个碱基。", "上限：2 MB、100レコード、1レコード100,000塩基、合計500,000塩基。"],
+    "Import FASTA": ["Importar FASTA", "Importer FASTA", "FASTA importieren", "FASTA આયાત કરો", "FASTA आयात करें", "导入 FASTA", "FASTAを読み込む"],
+    "Records imported.": ["Registros importados.", "Entrées importées.", "Datensätze importiert.", "રેકોર્ડ આયાત થયા.", "रिकॉर्ड आयात हो गए।", "已导入记录。", "レコードを読み込みました。"],
+    "Download sample FASTA": ["Descargar FASTA de ejemplo", "Télécharger un FASTA d'exemple", "Beispiel-FASTA herunterladen", "નમૂના FASTA ડાઉનલોડ કરો", "नमूना FASTA डाउनलोड करें", "下载示例 FASTA", "サンプルFASTAをダウンロード"],
+    "Load sample FASTA": ["Cargar FASTA de ejemplo", "Charger un FASTA d'exemple", "Beispiel-FASTA laden", "નમૂના FASTA લોડ કરો", "नमूना FASTA लोड करें", "加载示例 FASTA", "サンプルFASTAを読み込む"],
+    "Enter an accession from the NCBI Nucleotide database. Fetching adds the record to your workspace.": ["Introduce un número de acceso de NCBI Nucleotide. El registro se añade al espacio de trabajo.", "Saisissez un identifiant d'accès de NCBI Nucleotide. L'entrée sera ajoutée à l'espace de travail.", "Eine Zugangsnummer aus NCBI Nucleotide eingeben. Der Datensatz wird dem Arbeitsbereich hinzugefügt.", "NCBI Nucleotide ની ઍક્સેશન સંખ્યા દાખલ કરો. રેકોર્ડ કાર્યક્ષેત્રમાં ઉમેરાશે.", "NCBI Nucleotide की एक्सेशन संख्या दर्ज करें। रिकॉर्ड कार्यक्षेत्र में जुड़ जाएगा।", "输入 NCBI Nucleotide 登录号。获取的记录将加入工作区。", "NCBI Nucleotideのアクセッション番号を入力してください。取得したレコードはワークスペースに追加されます。"],
+    "NCBI accession": ["Acceso NCBI", "Accession NCBI", "NCBI-Zugangsnummer", "NCBI ઍક્સેશન", "NCBI एक्सेशन", "NCBI 登录号", "NCBIアクセッション番号"],
+    "Limit to a nucleotide coordinate range": ["Limitar a un intervalo de nucleótidos", "Limiter à une plage de nucléotides", "Auf Nukleotidbereich begrenzen", "ન્યુક્લિયોટાઇડ સ્થાનની શ્રેણી સુધી મર્યાદિત કરો", "न्यूक्लियोटाइड निर्देशांक सीमा चुनें", "限制核苷酸坐标范围", "ヌクレオチド座標範囲を指定"],
+    "Start (1-based)": ["Inicio (desde 1)", "Début (base 1)", "Start (ab 1)", "શરૂઆત (1 થી)", "आरंभ (1 से)", "起点（从 1 开始）", "開始（1基準）"],
+    "End (inclusive)": ["Fin (incluido)", "Fin (incluse)", "Ende (einschließlich)", "અંત (સમાવિષ્ટ)", "अंत (समेत)", "终点（含）", "終了（含む）"],
+    "Live NCBI retrieval requires the app owner to configure NCBI_EMAIL in Streamlit secrets. No API key is needed.": ["Para acceder a NCBI, el propietario debe configurar NCBI_EMAIL en Streamlit Secrets. No se necesita clave API.", "L'accès NCBI nécessite NCBI_EMAIL dans les secrets Streamlit du propriétaire. Aucune clé API requise.", "Für den NCBI-Abruf muss der Betreiber NCBI_EMAIL in Streamlit Secrets konfigurieren. Kein API-Schlüssel nötig.", "NCBI મેળવવા માટે એપ માલિકે Streamlit secrets માં NCBI_EMAIL સેટ કરવું જરૂરી છે. API કી જરૂરી નથી.", "NCBI प्राप्ति के लिए ऐप स्वामी को Streamlit secrets में NCBI_EMAIL सेट करना होगा। API कुंजी ज़रूरी नहीं।", "实时获取 NCBI 记录需应用所有者在 Streamlit secrets 中设置 NCBI_EMAIL。无需 API 密钥。", "NCBIのリアルタイム取得には、管理者がStreamlit secretsにNCBI_EMAILを設定する必要があります。APIキーは不要です。"],
+    "Fetch sequence": ["Obtener secuencia", "Récupérer la séquence", "Sequenz abrufen", "અનુક્રમ મેળવો", "अनुक्रम प्राप्त करें", "获取序列", "配列を取得"],
+    "Retrieving sequence from NCBI…": ["Recuperando secuencia de NCBI…", "Récupération depuis NCBI…", "Sequenz wird von NCBI abgerufen…", "NCBI માંથી અનુક્રમ મેળવી રહ્યા છીએ…", "NCBI से अनुक्रम प्राप्त हो रहा है…", "正在从 NCBI 获取序列…", "NCBIから配列を取得しています…"],
+    "View record on NCBI": ["Ver registro en NCBI", "Voir l'entrée sur NCBI", "Datensatz auf NCBI anzeigen", "NCBI પર રેકોર્ડ જુઓ", "NCBI पर रिकॉर्ड देखें", "在 NCBI 查看记录", "NCBIでレコードを表示"],
+    "NCBI Nucleotide": ["NCBI Nucleotide", "NCBI Nucleotide", "NCBI Nucleotide", "NCBI Nucleotide", "NCBI Nucleotide", "NCBI Nucleotide", "NCBI Nucleotide"],
+    "NCBI E-utilities documentation": ["Documentación de NCBI E-utilities", "Documentation NCBI E-utilities", "NCBI E-utilities-Dokumentation", "NCBI E-utilities દસ્તાવેજીકરણ", "NCBI E-utilities दस्तावेज़", "NCBI E-utilities 文档", "NCBI E-utilitiesドキュメント"],
+    "Import a FASTA file, load the sample, or retrieve a public NCBI record to get started.": ["Importa un FASTA, carga el ejemplo u obtén un registro público de NCBI.", "Importez un FASTA, chargez l'exemple ou récupérez une entrée publique NCBI.", "FASTA importieren, Beispiel laden oder öffentlichen NCBI-Datensatz abrufen.", "શરૂ કરવા FASTA આયાત કરો, નમૂનો લોડ કરો અથવા જાહેર NCBI રેકોર્ડ મેળવો.", "शुरू करने के लिए FASTA आयात करें, नमूना लोड करें या सार्वजनिक NCBI रिकॉर्ड प्राप्त करें।", "导入 FASTA、加载示例或获取 NCBI 公共记录以开始。", "FASTAを読み込むか、サンプルまたはNCBIの公開レコードを取得してください。"],
+    "Clear workspace": ["Vaciar espacio de trabajo", "Vider l'espace de travail", "Arbeitsbereich leeren", "કાર્યક્ષેત્ર સાફ કરો", "कार्यक्षेत्र साफ़ करें", "清空工作区", "ワークスペースをクリア"],
+    "Imported records": ["Registros importados", "Entrées importées", "Importierte Datensätze", "આયાત કરેલા રેકોર્ડ", "आयातित रिकॉर्ड", "已导入记录", "読み込んだレコード"],
+    "GC percentage excludes ambiguous bases from the denominator; a missing value means no known bases.": ["El porcentaje GC excluye las bases ambiguas del denominador; un valor ausente indica que no hay bases conocidas.", "Le pourcentage GC exclut les bases ambiguës du dénominateur ; une valeur manquante indique l'absence de bases connues.", "Der GC-Anteil schließt mehrdeutige Basen aus dem Nenner aus; ein fehlender Wert bedeutet keine bekannten Basen.", "GC ટકા માટે છેદમાં અસ્પષ્ટ બેઝ ગણાતા નથી; ખાલી મૂલ્યનો અર્થ જાણીતા બેઝ નથી.", "GC प्रतिशत के हर में अस्पष्ट बेस नहीं होते; रिक्त मान का अर्थ कोई ज्ञात बेस नहीं है।", "GC 百分比的分母不含模糊碱基；缺失值表示没有已知碱基。", "GC割合の分母には曖昧塩基を含めません。欠損値は既知の塩基がないことを示します。"],
+    "Download summary CSV": ["Descargar resumen CSV", "Télécharger le résumé CSV", "Zusammenfassung als CSV laden", "સારાંશ CSV ડાઉનલોડ કરો", "सारांश CSV डाउनलोड करें", "下载摘要 CSV", "概要CSVをダウンロード"],
+    "Download all records as FASTA": ["Descargar todos los registros como FASTA", "Télécharger toutes les entrées en FASTA", "Alle Datensätze als FASTA laden", "બધા રેકોર્ડ FASTA માં ડાઉનલોડ કરો", "सभी रिकॉर्ड FASTA में डाउनलोड करें", "下载所有记录为 FASTA", "全レコードをFASTAでダウンロード"],
+    "Choose a record": ["Elige un registro", "Choisissez une entrée", "Datensatz auswählen", "રેકોર્ડ પસંદ કરો", "रिकॉर्ड चुनें", "选择记录", "レコードを選択"],
+    "Choose a second record": ["Elige un segundo registro", "Choisissez une deuxième entrée", "Zweiten Datensatz auswählen", "બીજો રેકોર્ડ પસંદ કરો", "दूसरा रिकॉर्ड चुनें", "选择第二条记录", "2番目のレコードを選択"],
+    "View original source": ["Ver fuente original", "Voir la source originale", "Originalquelle ansehen", "મૂળ સ્રોત જુઓ", "मूल स्रोत देखें", "查看原始来源", "元の情報源を表示"],
+    "Preview: first 300 bases.": ["Vista previa: primeras 300 bases.", "Aperçu : 300 premières bases.", "Vorschau: erste 300 Basen.", "પૂર્વદર્શન: પ્રથમ 300 બેઝ.", "पूर्वावलोकन: पहले 300 बेस।", "预览：前 300 个碱基。", "プレビュー：最初の300塩基。"],
+    "Analyze selected records": ["Analizar registros seleccionados", "Analyser les entrées sélectionnées", "Ausgewählte Datensätze analysieren", "પસંદ કરેલા રેકોર્ડનું વિશ્લેષણ કરો", "चयनित रिकॉर्ड का विश्लेषण करें", "分析所选记录", "選択レコードを分析"],
+    "Open analysis": ["Abrir análisis", "Ouvrir l'analyse", "Analyse öffnen", "વિશ્લેષણ ખોલો", "विश्लेषण खोलें", "打开分析", "分析を開く"],
+    "Download analysis report": ["Descargar informe de análisis", "Télécharger le rapport d'analyse", "Analysebericht herunterladen", "વિશ્લેષણ અહેવાલ ડાઉનલોડ કરો", "विश्लेषण रिपोर्ट डाउनलोड करें", "下载分析报告", "分析レポートをダウンロード"],
+    "Analysis report": ["Informe de análisis", "Rapport d'analyse", "Analysebericht", "વિશ્લેષણ અહેવાલ", "विश्लेषण रिपोर्ट", "分析报告", "分析レポート"],
+    "Parameters": ["Parámetros", "Paramètres", "Parameter", "પરિમાણો", "पैरामीटर", "参数", "パラメータ"],
+    "Results": ["Resultados", "Résultats", "Ergebnisse", "પરિણામો", "परिणाम", "结果", "結果"],
+    "Input sequences": ["Secuencias de entrada", "Séquences d'entrée", "Eingabesequenzen", "ઇનપુટ અનુક્રમો", "इनपुट अनुक्रम", "输入序列", "入力配列"],
+    "Sequence": ["Secuencia", "Séquence", "Sequenz", "અનુક્રમ", "अनुक्रम", "序列", "配列"],
+    "Source": ["Fuente", "Source", "Quelle", "સ્રોત", "स्रोत", "来源", "情報源"],
+    "Method": ["Método", "Méthode", "Methode", "પદ્ધતિ", "विधि", "方法", "方法"],
+    "Manual input": ["Entrada manual", "Saisie manuelle", "Manuelle Eingabe", "મેન્યુઅલ ઇનપુટ", "मैनुअल इनपुट", "手动输入", "手動入力"],
+    "Uploaded FASTA": ["FASTA cargado", "FASTA importé", "Hochgeladene FASTA", "અપલોડ કરેલ FASTA", "अपलोड किया गया FASTA", "上传的 FASTA", "アップロードFASTA"],
+    "Synthetic sample": ["Ejemplo sintético", "Exemple synthétique", "Synthetisches Beispiel", "કૃત્રિમ નમૂનો", "कृत्रिम नमूना", "合成示例", "合成サンプル"],
+    "NCBI": ["NCBI", "NCBI", "NCBI", "NCBI", "NCBI", "NCBI", "NCBI"],
+    "Record": ["Registro", "Entrée", "Datensatz", "રેકોર્ડ", "रिकॉर्ड", "记录", "レコード"],
+    "Base": ["Base", "Base", "Base", "બેઝ", "बेस", "碱基", "塩基"],
+    "Ambiguous bases": ["Bases ambiguas", "Bases ambiguës", "Mehrdeutige Basen", "અસ્પષ્ટ બેઝ", "अस्पष्ट बेस", "模糊碱基", "曖昧塩基"],
+    "GC (%) among known bases": ["GC (%) de bases conocidas", "GC (%) des bases connues", "GC (%) bekannter Basen", "જાણીતા બેઝમાં GC (%)", "ज्ञात बेस में GC (%)", "已知碱基中 GC (%)", "既知塩基中のGC (%)"],
+    "Choose a nonempty FASTA file of at most 2 MB.": ["Elige un FASTA no vacío de hasta 2 MB.", "Choisissez un FASTA non vide de 2 Mo maximum.", "Nichtleere FASTA-Datei mit höchstens 2 MB wählen.", "વધુમાં વધુ 2 MB ની ખાલી ન હોય તેવી FASTA પસંદ કરો.", "अधिकतम 2 MB की गैर-खाली FASTA फ़ाइल चुनें।", "请选择非空且不超过 2 MB 的 FASTA 文件。", "空でない2 MB以下のFASTAファイルを選択してください。"],
+    "FASTA must be UTF-8 text.": ["El FASTA debe ser texto UTF-8.", "Le FASTA doit être au format texte UTF-8.", "FASTA muss UTF-8-Text sein.", "FASTA UTF-8 લખાણ હોવું જોઈએ.", "FASTA UTF-8 पाठ होना चाहिए।", "FASTA 必须为 UTF-8 文本。", "FASTAはUTF-8テキストである必要があります。"],
+    "Every FASTA header must have a sequence.": ["Cada cabecera FASTA debe tener una secuencia.", "Chaque en-tête FASTA doit avoir une séquence.", "Jeder FASTA-Header muss eine Sequenz enthalten.", "દરેક FASTA હેડરનો અનુક્રમ હોવો જરૂરી છે.", "प्रत्येक FASTA शीर्षक में अनुक्रम होना चाहिए।", "每个 FASTA 标题必须包含序列。", "すべてのFASTAヘッダーに配列が必要です。"],
+    "A nucleotide record cannot mix T and U.": ["Un registro no puede mezclar T y U.", "Une entrée ne peut pas mélanger T et U.", "Ein Datensatz darf T und U nicht mischen.", "એક રેકોર્ડમાં T અને U મિશ્રિત ન હોવા જોઈએ.", "एक रिकॉर्ड में T और U मिश्रित नहीं हो सकते।", "同一核苷酸记录不能混用 T 和 U。", "1つのレコードにTとUを混在させることはできません。"],
+    "Limit: 100 records and 500,000 total bases.": ["Límite: 100 registros y 500 000 bases totales.", "Limite : 100 entrées et 500 000 bases au total.", "Grenze: 100 Datensätze und insgesamt 500.000 Basen.", "મર્યાદા: 100 રેકોર્ડ અને કુલ 500,000 બેઝ.", "सीमा: 100 रिकॉर्ड और कुल 500,000 बेस।", "限制：100 条记录和总计 500,000 个碱基。", "上限：100レコード、合計500,000塩基。"],
+    "FASTA headers must contain 1–512 printable characters.": ["Las cabeceras FASTA deben tener de 1 a 512 caracteres imprimibles.", "Les en-têtes FASTA doivent contenir de 1 à 512 caractères imprimables.", "FASTA-Header müssen 1–512 druckbare Zeichen enthalten.", "FASTA હેડરમાં 1–512 છાપી શકાય તેવા અક્ષરો હોવા જોઈએ.", "FASTA शीर्षक में 1–512 प्रिंट योग्य अक्षर होने चाहिए।", "FASTA 标题必须包含 1–512 个可打印字符。", "FASTAヘッダーは1～512文字の表示可能な文字である必要があります。"],
+    "FASTA records must begin with a > header.": ["Los registros FASTA deben empezar con una cabecera >.", "Les entrées FASTA doivent commencer par un en-tête >.", "FASTA-Datensätze müssen mit einem >-Header beginnen.", "FASTA રેકોર્ડ > હેડરથી શરૂ થવા જોઈએ.", "FASTA रिकॉर्ड > शीर्षक से शुरू होने चाहिए।", "FASTA 记录必须以 > 标题开头。", "FASTAレコードは > ヘッダーから始めてください。"],
+    "Use nucleotide FASTA (IUPAC bases only; no gaps or protein sequences).": ["Usa FASTA de nucleótidos (solo bases IUPAC; sin huecos ni secuencias proteicas).", "Utilisez un FASTA nucléotidique (bases IUPAC uniquement, sans lacunes ni protéines).", "Nukleotid-FASTA verwenden (nur IUPAC-Basen; keine Lücken oder Proteinsequenzen).", "ન્યુક્લિયોટાઇડ FASTA વાપરો (માત્ર IUPAC બેઝ; ગેપ અથવા પ્રોટીન અનુક્રમ નહીં).", "न्यूक्लियोटाइड FASTA उपयोग करें (केवल IUPAC बेस; गैप या प्रोटीन अनुक्रम नहीं)।", "使用核苷酸 FASTA（仅 IUPAC 碱基；不含缺口或蛋白质序列）。", "ヌクレオチドFASTAを使用してください（IUPAC塩基のみ、ギャップやタンパク質配列は不可）。"],
+    "Limit: 100,000 bases per record. Select a smaller region.": ["Límite: 100 000 bases por registro. Elige una región menor.", "Limite : 100 000 bases par entrée. Choisissez une région plus petite.", "Grenze: 100.000 Basen pro Datensatz. Einen kleineren Bereich wählen.", "મર્યાદા: પ્રતિ રેકોર્ડ 100,000 બેઝ. નાનો વિસ્તાર પસંદ કરો.", "सीमा: प्रति रिकॉर्ड 100,000 बेस। छोटा क्षेत्र चुनें।", "限制：每条记录 100,000 个碱基。请选择较小区域。", "1レコード100,000塩基までです。より小さい範囲を選択してください。"],
+    "No FASTA records found.": ["No se encontraron registros FASTA.", "Aucune entrée FASTA trouvée.", "Keine FASTA-Datensätze gefunden.", "કોઈ FASTA રેકોર્ડ મળ્યો નથી.", "कोई FASTA रिकॉर्ड नहीं मिला।", "未找到 FASTA 记录。", "FASTAレコードが見つかりません。"],
+    "Enter one NCBI nucleotide accession, e.g. NM_000518.5.": ["Introduce un acceso nucleotídico NCBI, p. ej. NM_000518.5.", "Saisissez une accession nucléotidique NCBI, p. ex. NM_000518.5.", "Eine NCBI-Nukleotid-Zugangsnummer eingeben, z. B. NM_000518.5.", "એક NCBI ન્યુક્લિયોટાઇડ ઍક્સેશન દાખલ કરો, જેમ કે NM_000518.5.", "एक NCBI न्यूक्लियोटाइड एक्सेशन दर्ज करें, जैसे NM_000518.5।", "输入一个 NCBI 核苷酸登录号，例如 NM_000518.5。", "NCBIヌクレオチドアクセッション番号を1つ入力してください（例：NM_000518.5）。"],
+    "NCBI retrieval needs a valid developer contact email in app settings.": ["El acceso NCBI requiere un correo de contacto válido del desarrollador en la configuración.", "L'accès NCBI nécessite une adresse e-mail développeur valide dans les paramètres.", "NCBI-Abruf erfordert eine gültige Entwickler-E-Mail in den App-Einstellungen.", "NCBI મેળવવા માટે એપ સેટિંગ્સમાં માન્ય ડેવલપર ઈમેલ જરૂરી છે.", "NCBI प्राप्ति के लिए ऐप सेटिंग्स में मान्य डेवलपर ईमेल ज़रूरी है।", "获取 NCBI 数据需要在应用设置中配置有效的开发者联系邮箱。", "NCBI取得にはアプリ設定に有効な開発者連絡先メールアドレスが必要です。"],
+    "Choose a valid 1-based region of at most 100,000 bases.": ["Elige un intervalo válido desde 1, de hasta 100 000 bases.", "Choisissez une plage valide à partir de 1, de 100 000 bases maximum.", "Gültigen Bereich ab 1 mit höchstens 100.000 Basen wählen.", "1 થી શરૂ થતો વધુમાં વધુ 100,000 બેઝનો માન્ય વિસ્તાર પસંદ કરો.", "1 से शुरू होने वाला अधिकतम 100,000 बेस का मान्य क्षेत्र चुनें।", "选择有效的从 1 开始且最多 100,000 个碱基的区域。", "1基準で100,000塩基以下の有効な範囲を指定してください。"],
+    "NCBI is rate limiting requests. Try again later.": ["NCBI está limitando las peticiones. Inténtalo más tarde.", "NCBI limite le débit des requêtes. Réessayez plus tard.", "NCBI begrenzt Anfragen. Später erneut versuchen.", "NCBI વિનંતીઓ મર્યાદિત કરી રહ્યું છે. પછી ફરી પ્રયાસ કરો.", "NCBI अनुरोध सीमित कर रहा है। बाद में फिर प्रयास करें।", "NCBI 正在限制请求频率，请稍后重试。", "NCBIがリクエストを制限しています。後でもう一度試してください。"],
+    "NCBI could not find this accession or region.": ["NCBI no encontró este acceso o intervalo.", "NCBI n'a pas trouvé cette accession ou région.", "NCBI konnte die Zugangsnummer oder Region nicht finden.", "NCBI આ ઍક્સેશન અથવા વિસ્તાર શોધી શક્યું નથી.", "NCBI को यह एक्सेशन या क्षेत्र नहीं मिला।", "NCBI 未找到该登录号或区域。", "NCBIでこのアクセッション番号または範囲が見つかりません。"],
+    "NCBI is temporarily unavailable. Try again later.": ["NCBI no está disponible temporalmente. Inténtalo más tarde.", "NCBI est temporairement indisponible. Réessayez plus tard.", "NCBI ist vorübergehend nicht verfügbar. Später erneut versuchen.", "NCBI અસ્થાયી રીતે ઉપલબ્ધ નથી. પછી પ્રયાસ કરો.", "NCBI अस्थायी रूप से अनुपलब्ध है। बाद में पुनः प्रयास करें।", "NCBI 暂时不可用，请稍后重试。", "NCBIは一時的に利用できません。後でもう一度試してください。"],
+    "NCBI could not be reached. Check your connection or try again later.": ["No se pudo conectar con NCBI. Comprueba la conexión o inténtalo más tarde.", "Impossible de joindre NCBI. Vérifiez la connexion ou réessayez plus tard.", "NCBI nicht erreichbar. Verbindung prüfen oder später versuchen.", "NCBI સુધી પહોંચી શકાયું નથી. કનેક્શન તપાસો અથવા પછી પ્રયાસ કરો.", "NCBI तक पहुँच नहीं सकी। कनेक्शन जाँचें या बाद में प्रयास करें।", "无法连接 NCBI，请检查连接或稍后重试。", "NCBIに接続できません。接続を確認するか、後でもう一度試してください。"],
+    "NCBI did not return a valid FASTA record. Check the accession and region.": ["NCBI no devolvió un FASTA válido. Comprueba el acceso y el intervalo.", "NCBI n'a pas renvoyé de FASTA valide. Vérifiez l'accession et la région.", "NCBI lieferte kein gültiges FASTA. Zugangsnummer und Bereich prüfen.", "NCBI એ માન્ય FASTA રેકોર્ડ આપ્યો નથી. ઍક્સેશન અને વિસ્તાર તપાસો.", "NCBI ने मान्य FASTA रिकॉर्ड नहीं लौटाया। एक्सेशन और क्षेत्र जाँचें।", "NCBI 未返回有效 FASTA 记录；请检查登录号和区域。", "NCBIが有効なFASTAレコードを返しませんでした。番号と範囲を確認してください。"],
+    "NCBI did not return a single nucleotide record.": ["NCBI no devolvió un único registro nucleotídico.", "NCBI n'a pas renvoyé une seule entrée nucléotidique.", "NCBI lieferte keinen einzelnen Nukleotid-Datensatz.", "NCBI એ એક ન્યુક્લિયોટાઇડ રેકોર્ડ આપ્યો નથી.", "NCBI ने एकल न्यूक्लियोटाइड रिकॉर्ड नहीं लौटाया।", "NCBI 未返回单条核苷酸记录。", "NCBIが単一のヌクレオチドレコードを返しませんでした。"],
+    "NCBI did not return the full requested region. Check the coordinates.": ["NCBI no devolvió toda la región solicitada. Comprueba las coordenadas.", "NCBI n'a pas renvoyé toute la région demandée. Vérifiez les coordonnées.", "NCBI lieferte nicht den gesamten angeforderten Bereich. Koordinaten prüfen.", "NCBI એ સંપૂર્ણ માંગેલો વિસ્તાર આપ્યો નથી. સ્થાન તપાસો.", "NCBI ने पूरा अनुरोधित क्षेत्र नहीं लौटाया। निर्देशांक जाँचें।", "NCBI 未返回完整请求区域，请检查坐标。", "NCBIが指定範囲全体を返しませんでした。座標を確認してください。"],
+    "Choose two records for this tool.": ["Elige dos registros para esta herramienta.", "Choisissez deux entrées pour cet outil.", "Zwei Datensätze für dieses Werkzeug auswählen.", "આ સાધન માટે બે રેકોર્ડ પસંદ કરો.", "इस टूल के लिए दो रिकॉर्ड चुनें।", "为此工具选择两条记录。", "このツールには2つのレコードを選択してください。"],
+    "This tool requires unambiguous DNA; Translation also accepts unambiguous RNA.": ["Esta herramienta requiere ADN sin ambigüedades; Traducción también acepta ARN sin ambigüedades.", "Cet outil requiert de l'ADN non ambigu ; Traduction accepte aussi l'ARN non ambigu.", "Dieses Werkzeug benötigt eindeutige DNA; Translation akzeptiert auch eindeutige RNA.", "આ સાધનને સ્પષ્ટ DNA જરૂરી છે; Translation સ્પષ્ટ RNA પણ સ્વીકારે છે.", "इस टूल को स्पष्ट DNA चाहिए; Translation स्पष्ट RNA भी स्वीकार करता है।", "此工具需要无模糊碱基的 DNA；翻译也接受无模糊碱基的 RNA。", "このツールには曖昧塩基のないDNAが必要です。翻訳では曖昧塩基のないRNAも使えます。"],
+    "Alignment tools accept at most 2,000 bases per sequence.": ["La alineación acepta hasta 2 000 bases por secuencia.", "Les outils d'alignement acceptent au maximum 2 000 bases par séquence.", "Alignments erlauben höchstens 2.000 Basen pro Sequenz.", "ગોઠવણી સાધનો પ્રતિ અનુಕ್ರಮ વધુમાં વધુ 2,000 બેઝ સ્વીકારે છે.", "संरेखण टूल प्रति अनुक्रम अधिकतम 2,000 बेस स्वीकार करते हैं।", "比对工具每条序列最多接受 2,000 个碱基。", "アラインメントツールは1配列2,000塩基までです。"],
     "About Us": ["Sobre nosotros", "À propos", "Über uns", "અમારા વિશે", "हमारे बारे में", "关于我们", "私たちについて"],
     "Accessibility Settings": ["Accesibilidad", "Accessibilité", "Barrierefreiheit", "સુગમતા", "सुलभता", "无障碍设置", "アクセシビリティ"],
     "Account (optional)": ["Cuenta (opcional)", "Compte (facultatif)", "Konto (optional)", "ખાતું (વૈકલ્પિક)", "खाता (वैकल्पिक)", "账户（可选）", "アカウント（任意）"],
